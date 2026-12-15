@@ -1,0 +1,35 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 224 28% 8%;
+    --foreground: 213 31% 92%;
+    --card: 224 25% 11%;
+    --card-foreground: 213 31% 92%;
+    --primary: 239 84% 67%;
+    --primary-foreground: 210 40% 98%;
+    --secondary: 223 20% 16%;
+    --secondary-foreground: 213 31% 90%;
+    --muted: 223 18% 15%;
+    --muted-foreground: 215 16% 62%;
+    --accent: 223 22% 20%;
+    --accent-foreground: 213 31% 95%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 210 40% 98%;
+    --border: 223 18% 20%;
+    --input: 223 18% 22%;
+    --ring: 239 84% 67%;
+    --radius: 0.5rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+    @apply bg-background text-foreground;
+  }
+}

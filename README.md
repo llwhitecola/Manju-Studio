@@ -57,10 +57,30 @@ Manju Studio 将用户导入的 **TXT / EPUB / DOCX** 长篇小说（10 万～50
 
 ---
 
+## 开发与验证命令
+
+```powershell
+# 启动 Tauri 2 Windows 开发模式
+npm run tauri dev
+
+# Rust 质量检查与测试
+cargo fmt --all -- --check
+cargo check --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# 前端类型检查、单元测试与构建
+npm run typecheck
+npm run test
+npm run build
+```
+
+---
+
 ## 当前开发状态
 
 - [x] **Stage 0（Prompt 0）**：项目规范、总体技术架构、数据库设计、AI 管道、开发计划与测试计划文档已完成。
-- [ ] **Stage 1（V0.1）**：Tauri 2 + React 基础框架、双 SQLite 库与迁移、项目管理、日志与主工作台壳。
+- [x] **Stage 1（V0.1）**：Tauri 2 + React 基础框架、双 SQLite 库（`app.db` + 独立 `project.db`）与 SQLx 迁移、项目管理（创建/读取/修改/自动保存/归档/复制/二次确认删除）、项目 8 子目录自动创建、滚动日志与 5 个工作台页面已完成并通过 Windows 实机启动验证。
 - [ ] **Stage 2（V0.2）**：TXT / EPUB / DOCX 小说导入、章节解析、手动目录编辑与 FTS5 全文检索。
 - [ ] **Stage 3（V0.3）**：AI Provider（Ollama / LM Studio / OpenAI Compatible）、DPAPI 密钥存储与模型路由。
 - [ ] **Stage 4（V0.4）**：分层小说分析引擎、持久化任务调度器与小说圣经工作区。

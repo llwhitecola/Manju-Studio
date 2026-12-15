@@ -9,8 +9,8 @@
 | 阶段 | 版本 | 核心目标 | 交付物与关键验收 | 状态 |
 |---|---|---|---|---|
 | **Stage 0** | Spec | 架构与工程规范 | `AGENTS.md`、`README.md`、`docs/` 6 份核心规格文档 | ✅ 已完成 |
-| **Stage 1** | V0.1 | 基础框架与桌面壳 | Tauri 2 + React + Tailwind + shadcn/ui + Zustand、双 SQLite 库与迁移、项目管理、目录初始化、自动保存基础、脱敏日志、5 个基础页面 | ⏳ 待执行（需先安装 Rust/Node/MSVC） |
-| **Stage 2** | V0.2 | 小说导入与章节解析 | TXT（encoding_rs/chardetng）、EPUB、DOCX 安全解析；章节识别与置信度；手动拆合改序；FTS5 trigram + LIKE 检索；后台取消导入 | ⬜ 未开始 |
+| **Stage 1** | V0.1 | 基础框架与桌面壳 | Tauri 2 + React + Tailwind + shadcn/ui + Zustand、双 SQLite 库与迁移、项目管理、目录初始化、自动保存基础、脱敏日志、5 个基础页面 | ✅ 已完成 |
+| **Stage 2** | V0.2 | 小说导入与章节解析 | TXT（encoding_rs/chardetng）、EPUB、DOCX 安全解析；章节识别与置信度；手动拆合改序；FTS5 trigram + LIKE 检索；后台取消导入 | ⏳ 下一阶段 |
 | **Stage 3** | V0.3 | AI Provider 与模型管理 | `AiProvider` trait、Ollama / LM Studio / OpenAI Compatible、Windows DPAPI 密钥存储、任务路由、纯本地/混合/云优先隐私控制 | ⬜ 未开始 |
 | **Stage 4** | V0.4 | 小说分析与小说圣经 | 四层分层分析、Tokio+SQLx 持久化调度（断点续跑/暂停/取消/重试）、证据核验、小说圣经工作区（人物/关系图/世界观/势力/时间线/伏笔） | ⬜ 未开始 |
 | **Stage 5** | V0.5 | 影视化改编与分集大纲 | 改编总纲、保留/删改依据追溯、季度规划、分集大纲、改编模式配置、版本对比与人工审核确认 | ⬜ 未开始 |
@@ -41,4 +41,5 @@
 
 ## 阶段变更日志
 
+- **2026-12-15（Stage 1 / V0.1）**：安装 Windows 本地工具链（`D:\DevTools\` 下 Rust 1.100.1 MSVC、Node.js v22.24.0 LTS、VS Build Tools + Windows SDK 10.0.26100.0）；完成 `crates/manju-core`（双 SQLite WAL/外键/FTS5 trigram 自检与全套 SQLx 迁移、项目管理与 8 子目录自动初始化）、`src-tauri`（Tauri 2 最小权限 capabilities、CSP、类型化 commands、滚动日志）与 React/Tailwind/shadcn/ui/Zustand 5 页面深色工作台；全部 Rust 测试、Clippy、前端类型检查/Vitest/构建与 `npm run tauri dev` Windows 实机启动验收均通过。
 - **2026-12-15（Stage 0）**：初始化 `D:\Antigravity\Workspace\manju-studio` Git 仓库，完成 `AGENTS.md`、`README.md` 与 `docs/` 全套 6 份架构与规范文档，并检查确认本机尚需安装 Rust / Node.js / MSVC Build Tools。
