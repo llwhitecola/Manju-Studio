@@ -1,0 +1,44 @@
+# Manju Studio — 分阶段开发任务书（DEVELOPMENT_PLAN）
+
+本项目严格采用**九阶段递增交付**（Stage 0 ～ Stage 8），每个阶段必须完成真实业务代码、自动化测试、质量门槛检查与独立 Git Commit 后，方可进入下一阶段。
+
+---
+
+## 阶段总览与里程碑
+
+| 阶段 | 版本 | 核心目标 | 交付物与关键验收 | 状态 |
+|---|---|---|---|---|
+| **Stage 0** | Spec | 架构与工程规范 | `AGENTS.md`、`README.md`、`docs/` 6 份核心规格文档 | ✅ 已完成 |
+| **Stage 1** | V0.1 | 基础框架与桌面壳 | Tauri 2 + React + Tailwind + shadcn/ui + Zustand、双 SQLite 库与迁移、项目管理、目录初始化、自动保存基础、脱敏日志、5 个基础页面 | ⏳ 待执行（需先安装 Rust/Node/MSVC） |
+| **Stage 2** | V0.2 | 小说导入与章节解析 | TXT（encoding_rs/chardetng）、EPUB、DOCX 安全解析；章节识别与置信度；手动拆合改序；FTS5 trigram + LIKE 检索；后台取消导入 | ⬜ 未开始 |
+| **Stage 3** | V0.3 | AI Provider 与模型管理 | `AiProvider` trait、Ollama / LM Studio / OpenAI Compatible、Windows DPAPI 密钥存储、任务路由、纯本地/混合/云优先隐私控制 | ⬜ 未开始 |
+| **Stage 4** | V0.4 | 小说分析与小说圣经 | 四层分层分析、Tokio+SQLx 持久化调度（断点续跑/暂停/取消/重试）、证据核验、小说圣经工作区（人物/关系图/世界观/势力/时间线/伏笔） | ⬜ 未开始 |
+| **Stage 5** | V0.5 | 影视化改编与分集大纲 | 改编总纲、保留/删改依据追溯、季度规划、分集大纲、改编模式配置、版本对比与人工审核确认 | ⬜ 未开始 |
+| **Stage 6** | V0.6 | 分集剧本生成与编辑器 | Context Builder（防剧透）、60～180s 漫剧剧本生成、精细时长估算、拖拽排序/局部重生成/版本对比/撤销恢复、前集修改联动待校验 | ⬜ 未开始 |
+| **Stage 7** | V0.7 | 质量审核与导出备份 | 12 维 AI 质量审核（Critical/High/Medium/Low）、TXT / Markdown / DOCX / JSON 导出、WAL 一致性备份与恢复 | ⬜ 未开始 |
+| **Stage 8** | V1.0 | Windows 发布与稳定性 | NSIS 安装包（WebView2 离线/在线策略）、软件图标、首次启动与模型向导、升级迁移、本地隔离与 50 万字压力验收 | ⬜ 未开始 |
+
+---
+
+## 优先级分级（V1.0）
+
+- **P0（必须完整交付）**：项目管理、TXT/EPUB/DOCX 导入与章节解析、双 SQLite 与迁移、AI Provider 与 DPAPI、持久化任务系统、分层小说分析、小说圣经、改编规划与分集大纲、分集剧本与编辑器。
+- **P1（V1 必含增强）**：AI 质量审核、专业中文 DOCX 导出、一致性自动备份与恢复。
+- **P2（架构预留、按需扩展）**：本地/云端向量语义检索、高级力导向人物关系图增强、多模型交叉评审。
+
+---
+
+## 下一阶段（Stage 1 / V0.1）启动前准备清单
+
+进入 Stage 1 编码前，需在当前 Windows 开发机确认以下环境就绪：
+1. 安装 **Visual Studio Build Tools 2022**（勾选“使用 C++ 的桌面开发”与 Windows 10/11 SDK）。
+2. 安装 **Rustup + Rust stable**（默认 `x86_64-pc-windows-msvc` 目标）并确认 `cargo` / `rustc` / `clippy` / `rustfmt` 可用。
+3. 安装 **Node.js LTS**（v20 或 v22）及 `npm`。
+4. 确认 **Microsoft Edge WebView2 Runtime** 已安装。
+5. （可选）本地安装 **Ollama** 或 **LM Studio**，便于 Stage 3 起的真机本地模型联调。
+
+---
+
+## 阶段变更日志
+
+- **2026-12-15（Stage 0）**：初始化 `D:\Antigravity\Workspace\manju-studio` Git 仓库，完成 `AGENTS.md`、`README.md` 与 `docs/` 全套 6 份架构与规范文档，并检查确认本机尚需安装 Rust / Node.js / MSVC Build Tools。

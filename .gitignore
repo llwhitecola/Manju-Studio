@@ -1,0 +1,49 @@
+# Rust / Cargo
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+.vite/
+
+# Tauri
+src-tauri/gen/schemas/
+src-tauri/target/
+
+# Test & Coverage
+coverage/
+playwright-report/
+test-results/
+
+# Local runtime data & databases
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+ManjuStudio/
+logs/
+*.log
+
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+secrets/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo

@@ -1,0 +1,70 @@
+# Manju Studio
+
+> **AI 小说改编与漫剧剧本工作站** — Windows 本地优先的长篇小说知识工程与连续短篇漫剧剧本创作软件（V1.0）
+
+## 项目简介
+
+Manju Studio 将用户导入的 **TXT / EPUB / DOCX** 长篇小说（10 万～50 万字，架构支持进一步扩展）转化为结构化本地知识库，通过分层 AI 分析、人工审核确认与可控改编，生成每集 1～3 分钟的标准化连续 AI 漫剧分集剧本。
+
+核心工作流：
+
+```text
+小说导入 → 章节解析 → 全书分析 → 小说圣经 → 影视化改编 → 季度规划 → 分集大纲 → 分集剧本 → 质量审核 → 导出
+```
+
+### 核心特性（V1.0）
+- **本地优先与项目隔离**：应用级 `app.db` + 每项目独立 `project.db`（SQLite WAL），支持独立迁移、一致性备份与恢复。
+- **原著可追溯（Evidence Chain）**：人物设定、世界观规则、时间线、伏笔、改编决定与审核问题均关联原著章节与段落证据；原始小说与已确认内容禁止被 AI 静默覆盖。
+- **分层长文本分析与持久化调度**：基于 Rust Tokio + SQLx 的持久化任务调度器，支持断点续跑、暂停、取消、单章重跑与指数退避重试。
+- **混合 AI 模型管理与隐私控制**：支持 Ollama、LM Studio、OpenAI 兼容接口；支持纯本地 / 混合 / 云端优先模式；API Key 经 Windows DPAPI 加密存储。
+- **专业漫剧剧本工作台**：基于上下文打包（Context Builder）与知情范围防剧透控制生成 60～180 秒分集剧本，支持多版本对比、时长精细估算、质量审核与 TXT / Markdown / DOCX / JSON 导出。
+
+---
+
+## 技术栈
+
+| 层级 | 技术选型 |
+|---|---|
+| 桌面壳 | Tauri 2 + Microsoft Edge WebView2 (Windows x64) |
+| 前端 | React + Vite + TypeScript + Tailwind CSS + shadcn/ui + Zustand |
+| 后端 | Rust stable (MSVC) + Tokio + tokio-util |
+| 数据库 | SQLite + SQLx（WAL、外键、FTS5 trigram + LIKE 回退） |
+| 文档解析与导出 | `encoding_rs`、`chardetng`、`zip`、`quick-xml`、`docx-rs` |
+| AI 与安全 | `reqwest` (rustls)、`jsonschema`、Windows DPAPI、`tracing` |
+| 测试与打包 | `cargo test`、`clippy`、Vitest、Playwright、Tauri CLI + NSIS |
+
+---
+
+## 文档导航
+
+- [AGENTS.md](./AGENTS.md) — 仓库架构红线、编码与错误处理规范、质量门槛
+- [docs/PRD.md](./docs/PRD.md) — 产品需求文档（功能模块、界面清单与验收标准）
+- [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — 总体技术架构、目录结构、IPC 契约与安全设计
+- [docs/DATABASE.md](./docs/DATABASE.md) — 双库设计（`app.db` + `project.db`）、核心表结构、索引与迁移规范
+- [docs/AI_PIPELINE.md](./docs/AI_PIPELINE.md) — AI Provider 接口、模型路由、四层分析、RAG Context Builder 与持久化调度
+- [docs/DEVELOPMENT_PLAN.md](./docs/DEVELOPMENT_PLAN.md) — V0.1～V1.0 分阶段开发任务书与进度追踪
+- [docs/TEST_PLAN.md](./docs/TEST_PLAN.md) — 单元测试、集成测试、契约测试、性能基准与 Windows 实机验收计划
+
+---
+
+## 开发环境要求（Windows 10/11 x64）
+
+- **Rustup + Rust stable**（`x86_64-pc-windows-msvc` 工具链）
+- **Visual Studio Build Tools**（包含“使用 C++ 的桌面开发”工作负载与 Windows SDK）
+- **Node.js LTS**（仅用于前端构建、Vitest 与 Playwright，不随应用发布）
+- **Microsoft Edge WebView2 Runtime**（Windows 11 默认内置）
+- **Git**
+
+---
+
+## 当前开发状态
+
+- [x] **Stage 0（Prompt 0）**：项目规范、总体技术架构、数据库设计、AI 管道、开发计划与测试计划文档已完成。
+- [ ] **Stage 1（V0.1）**：Tauri 2 + React 基础框架、双 SQLite 库与迁移、项目管理、日志与主工作台壳。
+- [ ] **Stage 2（V0.2）**：TXT / EPUB / DOCX 小说导入、章节解析、手动目录编辑与 FTS5 全文检索。
+- [ ] **Stage 3（V0.3）**：AI Provider（Ollama / LM Studio / OpenAI Compatible）、DPAPI 密钥存储与模型路由。
+- [ ] **Stage 4（V0.4）**：分层小说分析引擎、持久化任务调度器与小说圣经工作区。
+- [ ] **Stage 5（V0.5）**：影视化改编总纲、季度规划与分集大纲引擎。
+- [ ] **Stage 6（V0.6）**：Context Builder、漫剧分集剧本生成、时长估算与多版本编辑器。
+- [ ] **Stage 7（V0.7）**：AI 质量审核与 TXT / Markdown / DOCX / JSON 导出及备份恢复。
+- [ ] **Stage 8（V1.0）**：Windows NSIS 安装包、首次启动向导与稳定性全量验收。
