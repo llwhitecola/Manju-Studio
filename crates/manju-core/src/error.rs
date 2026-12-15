@@ -33,6 +33,18 @@ pub enum ManjuError {
     #[error("任务已取消：{0}")]
     Cancelled(String),
 
+    #[error("AI 模型调用失败：{0}")]
+    Provider(String),
+
+    #[error("AI 模型鉴权失败：{0}")]
+    ProviderAuth(String),
+
+    #[error("AI 模型触发限流：{0}")]
+    ProviderRateLimit(String),
+
+    #[error("AI 结构化输出校验失败：{0}")]
+    ProviderSchema(String),
+
     #[error("数据库错误：{0}")]
     Database(String),
 
@@ -56,6 +68,10 @@ impl ManjuError {
             Self::Import(_) => "IMPORT_PARSE_ERROR",
             Self::ImportDrmProtected(_) => "IMPORT_DRM_PROTECTED",
             Self::Cancelled(_) => "JOB_CANCELLED",
+            Self::Provider(_) => "PROVIDER_ERROR",
+            Self::ProviderAuth(_) => "PROVIDER_AUTH_FAILED",
+            Self::ProviderRateLimit(_) => "PROVIDER_RATE_LIMITED",
+            Self::ProviderSchema(_) => "PROVIDER_SCHEMA_INVALID",
             Self::Database(_) => "DB_ERROR",
             Self::Migration(_) => "DB_MIGRATION_ERROR",
             Self::Io(_) => "IO_ERROR",
@@ -64,7 +80,10 @@ impl ManjuError {
     }
 
     pub fn retryable(&self) -> bool {
-        matches!(self, Self::Database(_) | Self::Io(_))
+        matches!(
+            self,
+            Self::Database(_) | Self::Io(_) | Self::Provider(_) | Self::ProviderRateLimit(_)
+        )
     }
 
     pub fn to_dto(&self) -> AppErrorDto {

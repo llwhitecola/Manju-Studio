@@ -242,3 +242,103 @@ export const SearchHitDtoSchema = z.object({
   searchMode: z.string(),
 });
 export type SearchHitDto = z.infer<typeof SearchHitDtoSchema>;
+
+export const ProviderTypeSchema = z.enum([
+  "ollama",
+  "lm_studio",
+  "openai_compatible",
+  "openai",
+  "anthropic",
+]);
+export type ProviderType = z.infer<typeof ProviderTypeSchema>;
+
+export const AiTaskTypeSchema = z.enum([
+  "chapter_summary",
+  "character_extraction",
+  "relationship_extraction",
+  "worldbuilding_analysis",
+  "timeline_analysis",
+  "foreshadowing_analysis",
+  "adaptation_outline",
+  "episode_outline",
+  "episode_script",
+  "quality_review",
+]);
+export type AiTaskType = z.infer<typeof AiTaskTypeSchema>;
+
+export const ProviderCapabilitiesSchema = z.object({
+  streaming: z.boolean(),
+  structuredJsonSchema: z.boolean(),
+  jsonObjectMode: z.boolean(),
+  listModels: z.boolean(),
+  tokenUsage: z.boolean(),
+  maxContextTokens: z.number().nullable().optional(),
+});
+
+export const ModelProfileDetailSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  providerType: ProviderTypeSchema,
+  baseUrl: z.string(),
+  apiPath: z.string().nullable(),
+  modelName: z.string(),
+  isLocal: z.boolean(),
+  contextLength: z.number(),
+  maxOutputTokens: z.number(),
+  temperature: z.number(),
+  timeoutSecs: z.number(),
+  maxConcurrency: z.number(),
+  capabilities: ProviderCapabilitiesSchema,
+  isDefault: z.boolean(),
+  enabled: z.boolean(),
+  hasApiKey: z.boolean(),
+  configRevision: z.number(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ModelProfileDetail = z.infer<typeof ModelProfileDetailSchema>;
+
+export const ProviderHealthSchema = z.object({
+  ok: z.boolean(),
+  latencyMs: z.number(),
+  message: z.string(),
+  modelsCount: z.number().nullable().optional(),
+});
+export type ProviderHealth = z.infer<typeof ProviderHealthSchema>;
+
+export const ModelInfoSchema = z.object({
+  id: z.string(),
+  displayName: z.string(),
+  sizeBytes: z.number().nullable().optional(),
+});
+export type ModelInfo = z.infer<typeof ModelInfoSchema>;
+
+export const TaskRouteDtoSchema = z.object({
+  taskType: AiTaskTypeSchema,
+  modelProfileId: z.string().nullable(),
+  modelProfileName: z.string().nullable(),
+  isLocal: z.boolean().nullable(),
+  configRevision: z.number(),
+});
+export type TaskRouteDto = z.infer<typeof TaskRouteDtoSchema>;
+
+export const PROVIDER_LABELS: Record<ProviderType, string> = {
+  ollama: "Ollama（本地原生）",
+  lm_studio: "LM Studio（本地兼容）",
+  openai_compatible: "OpenAI 兼容 API",
+  openai: "OpenAI 官方 API",
+  anthropic: "Anthropic（预留扩展）",
+};
+
+export const AI_TASK_LABELS: Record<AiTaskType, { label: string; hint: string }> = {
+  chapter_summary: { label: "章节摘要", hint: "默认建议：本地模型" },
+  character_extraction: { label: "人物提取", hint: "默认建议：本地模型" },
+  relationship_extraction: { label: "人物关系提取", hint: "默认建议：本地模型" },
+  worldbuilding_analysis: { label: "世界观分析", hint: "默认建议：本地/云端" },
+  timeline_analysis: { label: "时间线分析", hint: "默认建议：本地/云端" },
+  foreshadowing_analysis: { label: "伏笔识别与复核", hint: "默认建议：本地 + 云端复核" },
+  adaptation_outline: { label: "改编总纲", hint: "默认建议：高能力云端模型" },
+  episode_outline: { label: "分集大纲", hint: "默认建议：高能力云端模型" },
+  episode_script: { label: "正式分集剧本", hint: "默认建议：高能力云端模型" },
+  quality_review: { label: "质量与一致性审核", hint: "默认建议：本地初检 + 云端复核" },
+};

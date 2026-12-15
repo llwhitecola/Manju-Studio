@@ -17,6 +17,7 @@ use crate::error::{ManjuError, ManjuResult};
 use crate::repository::db::{
     open_and_migrate_app_db, open_and_migrate_project_db, verify_fts5_trigram,
 };
+use crate::security::SecretStore;
 use crate::service::novel_service::StagedImportPreview;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -26,6 +27,7 @@ pub struct ManjuCore {
     app_db_path: PathBuf,
     logs_dir: PathBuf,
     projects_dir: PathBuf,
+    secret_store: SecretStore,
     app_pool: SqlitePool,
     project_pools: Arc<RwLock<HashMap<String, SqlitePool>>>,
     staged_previews: Arc<RwLock<HashMap<String, StagedImportPreview>>>,
@@ -76,16 +78,23 @@ impl ManjuCore {
             "ManjuCore initialized"
         );
 
+        let secret_store = SecretStore::new(secrets_dir)?;
+
         Ok(Self {
             data_root: canonical_root,
             app_db_path,
             logs_dir,
             projects_dir,
+            secret_store,
             app_pool,
             project_pools: Arc::new(RwLock::new(HashMap::new())),
             staged_previews: Arc::new(RwLock::new(HashMap::new())),
             fts5_trigram_ready,
         })
+    }
+
+    pub fn secret_store(&self) -> &SecretStore {
+        &self.secret_store
     }
 
     pub(crate) async fn store_staged_preview(&self, id: String, preview: StagedImportPreview) {

@@ -9,13 +9,18 @@ import {
   CreateProjectInputSchema,
   ImportPreviewResultSchema,
   JobSummarySchema,
+  ModelInfoSchema,
+  ModelProfileDetailSchema,
   ModelProfileSummarySchema,
   PrivacyModeSchema,
   ProjectDetailSchema,
   ProjectSummarySchema,
+  ProviderHealthSchema,
   SearchHitDtoSchema,
   SourceDocumentSummarySchema,
+  TaskRouteDtoSchema,
   UpdateProjectInputSchema,
+  type AiTaskType,
   type AppBootstrapInfo,
   type AppErrorDto,
   type ChapterSegmentsPage,
@@ -24,13 +29,18 @@ import {
   type ImportPreviewResult,
   type ImportProgressEvent,
   type JobSummary,
+  type ModelInfo,
+  type ModelProfileDetail,
   type ModelProfileSummary,
   type PrivacyMode,
   type ProjectDetail,
   type ProjectStatus,
   type ProjectSummary,
+  type ProviderHealth,
+  type ProviderType,
   type SearchHitDto,
   type SourceDocumentSummary,
+  type TaskRouteDto,
   type UpdateProjectInput,
 } from "./types";
 
@@ -90,6 +100,55 @@ export const ipc = {
 
   modelProfileList: (): Promise<ModelProfileSummary[]> =>
     callCommand("model_profile_list", undefined, z.array(ModelProfileSummarySchema)),
+
+  modelProfileListDetail: (): Promise<ModelProfileDetail[]> =>
+    callCommand("model_profile_list_detail", undefined, z.array(ModelProfileDetailSchema)),
+
+  modelProfileUpsert: (input: {
+    id?: string | null;
+    name: string;
+    providerType: ProviderType;
+    baseUrl: string;
+    apiPath?: string | null;
+    modelName: string;
+    apiKey?: string | null;
+    clearApiKey?: boolean;
+    contextLength: number;
+    maxOutputTokens: number;
+    temperature: number;
+    timeoutSecs: number;
+    maxConcurrency: number;
+    isDefault: boolean;
+    enabled: boolean;
+  }): Promise<ModelProfileDetail> =>
+    callCommand("model_profile_upsert", { input }, ModelProfileDetailSchema),
+
+  modelProfileDelete: async (id: string): Promise<void> => {
+    try {
+      await invoke("model_profile_delete", { id });
+    } catch (err) {
+      throw normalizeIpcError(err);
+    }
+  },
+
+  modelProfileTest: (id: string): Promise<ProviderHealth> =>
+    callCommand("model_profile_test", { id }, ProviderHealthSchema),
+
+  modelProfileListRemoteModels: (id: string): Promise<ModelInfo[]> =>
+    callCommand("model_profile_list_remote_models", { id }, z.array(ModelInfoSchema)),
+
+  taskRouteGetAll: (): Promise<TaskRouteDto[]> =>
+    callCommand("task_route_get_all", undefined, z.array(TaskRouteDtoSchema)),
+
+  taskRouteUpdate: (
+    taskType: AiTaskType,
+    modelProfileId: string | null
+  ): Promise<TaskRouteDto[]> =>
+    callCommand(
+      "task_route_update",
+      { taskType, modelProfileId },
+      z.array(TaskRouteDtoSchema)
+    ),
 
   projectList: (query?: { search?: string; status?: ProjectStatus }): Promise<ProjectSummary[]> =>
     callCommand("project_list", { query: query ?? null }, z.array(ProjectSummarySchema)),
