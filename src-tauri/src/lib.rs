@@ -7,7 +7,7 @@ use tauri::Manager;
 use tracing::info;
 
 use crate::app_state::AppState;
-use crate::commands::{app as app_cmds, project as project_cmds};
+use crate::commands::{app as app_cmds, import as import_cmds, project as project_cmds};
 use crate::platform::{logging, paths};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -40,6 +40,19 @@ pub fn run() {
             project_cmds::project_duplicate,
             project_cmds::project_delete,
             project_cmds::job_list,
+            import_cmds::novel_import_preview,
+            import_cmds::novel_import_commit,
+            import_cmds::novel_import_cancel,
+            import_cmds::source_document_list,
+            import_cmds::chapter_list,
+            import_cmds::chapter_get_segments,
+            import_cmds::chapter_rename,
+            import_cmds::chapter_toggle_ignore,
+            import_cmds::chapter_create,
+            import_cmds::chapter_split,
+            import_cmds::chapter_merge,
+            import_cmds::chapter_reorder,
+            import_cmds::novel_search,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Manju Studio");

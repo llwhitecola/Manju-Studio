@@ -17,6 +17,7 @@ use crate::error::{ManjuError, ManjuResult};
 use crate::repository::db::{
     open_and_migrate_app_db, open_and_migrate_project_db, verify_fts5_trigram,
 };
+use crate::service::novel_service::StagedImportPreview;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -27,6 +28,7 @@ pub struct ManjuCore {
     projects_dir: PathBuf,
     app_pool: SqlitePool,
     project_pools: Arc<RwLock<HashMap<String, SqlitePool>>>,
+    staged_previews: Arc<RwLock<HashMap<String, StagedImportPreview>>>,
     fts5_trigram_ready: bool,
 }
 
@@ -81,8 +83,27 @@ impl ManjuCore {
             projects_dir,
             app_pool,
             project_pools: Arc::new(RwLock::new(HashMap::new())),
+            staged_previews: Arc::new(RwLock::new(HashMap::new())),
             fts5_trigram_ready,
         })
+    }
+
+    pub(crate) async fn store_staged_preview(&self, id: String, preview: StagedImportPreview) {
+        let mut cache = self.staged_previews.write().await;
+        if cache.len() >= 8
+            && let Some(first_key) = cache.keys().next().cloned()
+        {
+            cache.remove(&first_key);
+        }
+        cache.insert(id, preview);
+    }
+
+    pub(crate) async fn get_staged_preview(&self, id: &str) -> Option<StagedImportPreview> {
+        self.staged_previews.read().await.get(id).cloned()
+    }
+
+    pub(crate) async fn remove_staged_preview(&self, id: &str) {
+        self.staged_previews.write().await.remove(id);
     }
 
     pub fn data_root(&self) -> &Path {

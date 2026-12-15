@@ -1,25 +1,36 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { z } from "zod";
 import {
   AppBootstrapInfoSchema,
   AppErrorDtoSchema,
+  ChapterSegmentsPageSchema,
+  ChapterSummaryDtoSchema,
   CreateProjectInputSchema,
+  ImportPreviewResultSchema,
   JobSummarySchema,
   ModelProfileSummarySchema,
   PrivacyModeSchema,
   ProjectDetailSchema,
   ProjectSummarySchema,
+  SearchHitDtoSchema,
+  SourceDocumentSummarySchema,
   UpdateProjectInputSchema,
   type AppBootstrapInfo,
   type AppErrorDto,
+  type ChapterSegmentsPage,
+  type ChapterSummaryDto,
   type CreateProjectInput,
+  type ImportPreviewResult,
+  type ImportProgressEvent,
   type JobSummary,
   type ModelProfileSummary,
   type PrivacyMode,
   type ProjectDetail,
   type ProjectStatus,
   type ProjectSummary,
+  type SearchHitDto,
+  type SourceDocumentSummary,
   type UpdateProjectInput,
 } from "./types";
 
@@ -112,6 +123,143 @@ export const ipc = {
 
   jobList: (projectId: string): Promise<JobSummary[]> =>
     callCommand("job_list", { projectId }, z.array(JobSummarySchema)),
+
+  novelImportPreview: (
+    request: {
+      projectId: string;
+      filePath: string;
+      encodingOverride?: string | null;
+      customChapterRegex?: string | null;
+    },
+    onProgress?: (evt: ImportProgressEvent) => void
+  ): Promise<ImportPreviewResult> => {
+    const channel = new Channel<ImportProgressEvent>();
+    channel.onmessage = (evt) => onProgress?.(evt);
+    return callCommand(
+      "novel_import_preview",
+      { request, onProgress: channel },
+      ImportPreviewResultSchema
+    );
+  },
+
+  novelImportCommit: (
+    request: {
+      projectId: string;
+      previewId: string;
+      chapterOverrides?: Array<{
+        chapterNumber: number;
+        title: string;
+        volumeTitle: string | null;
+        isIgnored: boolean;
+      }>;
+    },
+    onProgress?: (evt: ImportProgressEvent) => void
+  ): Promise<SourceDocumentSummary> => {
+    const channel = new Channel<ImportProgressEvent>();
+    channel.onmessage = (evt) => onProgress?.(evt);
+    return callCommand(
+      "novel_import_commit",
+      { request, onProgress: channel },
+      SourceDocumentSummarySchema
+    );
+  },
+
+  novelImportCancel: (projectId: string): Promise<boolean> =>
+    callCommand("novel_import_cancel", { projectId }, z.boolean()),
+
+  sourceDocumentList: (projectId: string): Promise<SourceDocumentSummary[]> =>
+    callCommand("source_document_list", { projectId }, z.array(SourceDocumentSummarySchema)),
+
+  chapterList: (projectId: string, documentId?: string): Promise<ChapterSummaryDto[]> =>
+    callCommand(
+      "chapter_list",
+      { projectId, documentId: documentId ?? null },
+      z.array(ChapterSummaryDtoSchema)
+    ),
+
+  chapterGetSegments: (
+    projectId: string,
+    chapterId: string,
+    offset = 0,
+    limit = 100
+  ): Promise<ChapterSegmentsPage> =>
+    callCommand(
+      "chapter_get_segments",
+      { projectId, chapterId, offset, limit },
+      ChapterSegmentsPageSchema
+    ),
+
+  chapterRename: (
+    projectId: string,
+    chapterId: string,
+    title: string,
+    volumeTitle?: string | null
+  ): Promise<ChapterSummaryDto> =>
+    callCommand(
+      "chapter_rename",
+      { projectId, chapterId, title, volumeTitle: volumeTitle ?? null },
+      ChapterSummaryDtoSchema
+    ),
+
+  chapterToggleIgnore: (
+    projectId: string,
+    chapterId: string,
+    isIgnored: boolean
+  ): Promise<ChapterSummaryDto> =>
+    callCommand(
+      "chapter_toggle_ignore",
+      { projectId, chapterId, isIgnored },
+      ChapterSummaryDtoSchema
+    ),
+
+  chapterCreate: (input: {
+    projectId: string;
+    documentId: string;
+    afterChapterNumber?: number | null;
+    title: string;
+    volumeTitle?: string | null;
+    content: string;
+  }): Promise<ChapterSummaryDto> =>
+    callCommand("chapter_create", { input }, ChapterSummaryDtoSchema),
+
+  chapterSplit: (input: {
+    projectId: string;
+    chapterId: string;
+    splitSegmentIndex: number;
+    newTitle: string;
+  }): Promise<ChapterSummaryDto> =>
+    callCommand("chapter_split", { input }, ChapterSummaryDtoSchema),
+
+  chapterMerge: (input: {
+    projectId: string;
+    firstChapterId: string;
+    secondChapterId: string;
+    mergedTitle?: string | null;
+  }): Promise<ChapterSummaryDto> =>
+    callCommand("chapter_merge", { input }, ChapterSummaryDtoSchema),
+
+  chapterReorder: (
+    projectId: string,
+    documentId: string,
+    orderedChapterIds: string[]
+  ): Promise<ChapterSummaryDto[]> =>
+    callCommand(
+      "chapter_reorder",
+      { projectId, documentId, orderedChapterIds },
+      z.array(ChapterSummaryDtoSchema)
+    ),
+
+  novelSearch: (
+    projectId: string,
+    query: string,
+    chapterId?: string | null,
+    limit = 50
+  ): Promise<SearchHitDto[]> =>
+    callCommand(
+      "novel_search",
+      { projectId, query, chapterId: chapterId ?? null, limit },
+      z.array(SearchHitDtoSchema)
+    ),
 
   onProjectChanged: (handler: (payload: { action: string; projectId: string }) => void): Promise<UnlistenFn> =>
     listen<{ action: string; projectId: string }>("project:changed", (event) => {

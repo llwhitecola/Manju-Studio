@@ -143,3 +143,102 @@ export const PRIVACY_LABELS: Record<PrivacyMode, string> = {
   hybrid: "混合模式（按任务路由）",
   cloud_first: "云端优先模式",
 };
+
+export const SourceFileTypeSchema = z.enum(["txt", "epub", "docx"]);
+export type SourceFileType = z.infer<typeof SourceFileTypeSchema>;
+
+export const PreviewChapterDtoSchema = z.object({
+  chapterNumber: z.number(),
+  volumeNumber: z.number().nullable(),
+  volumeTitle: z.string().nullable(),
+  title: z.string(),
+  wordCount: z.number(),
+  startOffset: z.number(),
+  endOffset: z.number(),
+  confidence: z.number(),
+  isIgnored: z.boolean(),
+  excerpt: z.string(),
+});
+export type PreviewChapterDto = z.infer<typeof PreviewChapterDtoSchema>;
+
+export const ImportPreviewResultSchema = z.object({
+  previewId: z.string(),
+  fileName: z.string(),
+  fileType: SourceFileTypeSchema,
+  detectedEncoding: z.string(),
+  totalCharacters: z.number(),
+  warnings: z.array(z.string()),
+  chapters: z.array(PreviewChapterDtoSchema),
+});
+export type ImportPreviewResult = z.infer<typeof ImportPreviewResultSchema>;
+
+export const ImportProgressEventSchema = z.object({
+  stage: z.string(),
+  progress: z.number(),
+  message: z.string(),
+});
+export type ImportProgressEvent = z.infer<typeof ImportProgressEventSchema>;
+
+export const SourceDocumentSummarySchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  fileName: z.string(),
+  fileType: z.string(),
+  contentHash: z.string(),
+  encoding: z.string(),
+  characterCount: z.number(),
+  docVersion: z.number(),
+  importStatus: z.string(),
+  chapterCount: z.number(),
+  createdAt: z.string(),
+});
+export type SourceDocumentSummary = z.infer<typeof SourceDocumentSummarySchema>;
+
+export const ChapterSummaryDtoSchema = z.object({
+  id: z.string(),
+  documentId: z.string(),
+  chapterNumber: z.number(),
+  volumeNumber: z.number().nullable(),
+  volumeTitle: z.string().nullable(),
+  title: z.string(),
+  wordCount: z.number(),
+  startOffset: z.number(),
+  endOffset: z.number(),
+  confidence: z.number(),
+  isIgnored: z.boolean(),
+  analysisStatus: z.string(),
+  segmentCount: z.number(),
+});
+export type ChapterSummaryDto = z.infer<typeof ChapterSummaryDtoSchema>;
+
+export const SegmentDtoSchema = z.object({
+  id: z.string(),
+  chapterId: z.string(),
+  segmentIndex: z.number(),
+  content: z.string(),
+  startOffset: z.number(),
+  endOffset: z.number(),
+});
+export type SegmentDto = z.infer<typeof SegmentDtoSchema>;
+
+export const ChapterSegmentsPageSchema = z.object({
+  chapter: ChapterSummaryDtoSchema,
+  totalSegments: z.number(),
+  offset: z.number(),
+  limit: z.number(),
+  segments: z.array(SegmentDtoSchema),
+});
+export type ChapterSegmentsPage = z.infer<typeof ChapterSegmentsPageSchema>;
+
+export const SearchHitDtoSchema = z.object({
+  segmentId: z.string(),
+  chapterId: z.string(),
+  chapterNumber: z.number(),
+  chapterTitle: z.string(),
+  segmentIndex: z.number(),
+  content: z.string(),
+  matchUtf16Start: z.number(),
+  matchUtf16End: z.number(),
+  searchMode: z.string(),
+});
+export type SearchHitDto = z.infer<typeof SearchHitDtoSchema>;

@@ -24,6 +24,15 @@ pub enum ManjuError {
     #[error("操作冲突：{0}")]
     Conflict(String),
 
+    #[error("导入解析失败：{0}")]
+    Import(String),
+
+    #[error("文件受 DRM 保护，无法导入：{0}")]
+    ImportDrmProtected(String),
+
+    #[error("任务已取消：{0}")]
+    Cancelled(String),
+
     #[error("数据库错误：{0}")]
     Database(String),
 
@@ -44,6 +53,9 @@ impl ManjuError {
             Self::Security(_) => "SECURITY_POLICY_VIOLATION",
             Self::NotFound(_) => "RESOURCE_NOT_FOUND",
             Self::Conflict(_) => "CONFLICT_ERROR",
+            Self::Import(_) => "IMPORT_PARSE_ERROR",
+            Self::ImportDrmProtected(_) => "IMPORT_DRM_PROTECTED",
+            Self::Cancelled(_) => "JOB_CANCELLED",
             Self::Database(_) => "DB_ERROR",
             Self::Migration(_) => "DB_MIGRATION_ERROR",
             Self::Io(_) => "IO_ERROR",

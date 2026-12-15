@@ -6,15 +6,23 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+chardetng.workspace = true
 chrono.workspace = true
 dunce.workspace = true
+encoding_rs.workspace = true
+hex.workspace = true
+quick-xml.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

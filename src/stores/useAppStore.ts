@@ -16,6 +16,8 @@ export type NavPage =
   | "dashboard"
   | "projects"
   | "project-settings"
+  | "import"
+  | "reader"
   | "models"
   | "tasks";
 

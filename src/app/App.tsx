@@ -3,7 +3,9 @@ import {
   Activity,
   AlertCircle,
   BookOpen,
+  BookText,
   Cpu,
+  FileUp,
   FolderKanban,
   LayoutDashboard,
   Plus,
@@ -13,10 +15,12 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DashboardPage } from "@/features/dashboard/DashboardPage";
+import { NovelImportPage } from "@/features/import/NovelImportPage";
 import { ModelSettingsPage } from "@/features/models/ModelSettingsPage";
 import { CreateProjectModal } from "@/features/projects/CreateProjectModal";
 import { ProjectListPage } from "@/features/projects/ProjectListPage";
 import { ProjectSettingsPage } from "@/features/projects/ProjectSettingsPage";
+import { NovelReaderPage } from "@/features/reader/NovelReaderPage";
 import { TaskCenterPage } from "@/features/tasks/TaskCenterPage";
 import { ipc } from "@/lib/ipc/client";
 import { PRIVACY_LABELS } from "@/lib/ipc/types";
@@ -26,6 +30,8 @@ const NAV_ITEMS: Array<{ id: NavPage; label: string; icon: typeof LayoutDashboar
   { id: "dashboard", label: "工作台首页", icon: LayoutDashboard },
   { id: "projects", label: "项目管理", icon: FolderKanban },
   { id: "project-settings", label: "项目详情与设置", icon: Settings2 },
+  { id: "import", label: "小说导入", icon: FileUp },
+  { id: "reader", label: "章节阅读器", icon: BookText },
   { id: "models", label: "模型管理", icon: Cpu },
   { id: "tasks", label: "AI 任务中心", icon: Activity },
 ];
@@ -162,6 +168,8 @@ export function App() {
                 <ProjectListPage onOpenCreate={() => setCreateOpen(true)} />
               )}
               {activePage === "project-settings" && <ProjectSettingsPage />}
+              {activePage === "import" && <NovelImportPage />}
+              {activePage === "reader" && <NovelReaderPage />}
               {activePage === "models" && <ModelSettingsPage />}
               {activePage === "tasks" && <TaskCenterPage />}
             </div>

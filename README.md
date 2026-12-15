@@ -81,7 +81,7 @@ npm run build
 
 - [x] **Stage 0（Prompt 0）**：项目规范、总体技术架构、数据库设计、AI 管道、开发计划与测试计划文档已完成。
 - [x] **Stage 1（V0.1）**：Tauri 2 + React 基础框架、双 SQLite 库（`app.db` + 独立 `project.db`）与 SQLx 迁移、项目管理（创建/读取/修改/自动保存/归档/复制/二次确认删除）、项目 8 子目录自动创建、滚动日志与 5 个工作台页面已完成并通过 Windows 实机启动验证。
-- [ ] **Stage 2（V0.2）**：TXT / EPUB / DOCX 小说导入、章节解析、手动目录编辑与 FTS5 全文检索。
+- [x] **Stage 2（V0.2）**：TXT（`encoding_rs` + `chardetng` + 手动覆盖）、DOCX（OOXML）、EPUB（Spine/TOC/DRM 拒绝/ZIP 安全上限）解析、带置信度的章节与卷名识别、两阶段预览确认与可取消后台入库、章节新建/重命名/忽略/拆分/合并/重排、分页阅读器及 FTS5 `trigram` + 短词 `LIKE` 全文检索已完成，并通过 10 万字 TXT / 30 万字 DOCX / 50 万字 EPUB 自动化压测。
 - [ ] **Stage 3（V0.3）**：AI Provider（Ollama / LM Studio / OpenAI Compatible）、DPAPI 密钥存储与模型路由。
 - [ ] **Stage 4（V0.4）**：分层小说分析引擎、持久化任务调度器与小说圣经工作区。
 - [ ] **Stage 5（V0.5）**：影视化改编总纲、季度规划与分集大纲引擎。

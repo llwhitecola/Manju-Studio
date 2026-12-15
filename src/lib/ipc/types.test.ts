@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { CreateProjectInputSchema, ProjectDetailSchema } from "./types";
+import {
+  CreateProjectInputSchema,
+  ImportPreviewResultSchema,
+  ProjectDetailSchema,
+  SearchHitDtoSchema,
+} from "./types";
 import { IpcError, normalizeIpcError } from "./client";
 
 describe("IPC DTO schemas and error normalization", () => {
@@ -75,5 +80,44 @@ describe("IPC DTO schemas and error normalization", () => {
       jobCount: 0,
     });
     expect(detail.directoryHealth.existingSubdirs).toHaveLength(8);
+  });
+
+  it("parses ImportPreviewResult and SearchHitDto schemas", () => {
+    const preview = ImportPreviewResultSchema.parse({
+      previewId: "preview-1",
+      fileName: "test.txt",
+      fileType: "txt",
+      detectedEncoding: "gb18030",
+      totalCharacters: 12000,
+      warnings: [],
+      chapters: [
+        {
+          chapterNumber: 1,
+          volumeNumber: 1,
+          volumeTitle: "第一卷",
+          title: "第一章 山门异变",
+          wordCount: 3000,
+          startOffset: 0,
+          endOffset: 9000,
+          confidence: 0.96,
+          isIgnored: false,
+          excerpt: "夕阳下，林渊停下脚步……",
+        },
+      ],
+    });
+    expect(preview.chapters[0].confidence).toBeGreaterThan(0.9);
+
+    const hit = SearchHitDtoSchema.parse({
+      segmentId: "seg-1",
+      chapterId: "chap-1",
+      chapterNumber: 1,
+      chapterTitle: "第一章 山门异变",
+      segmentIndex: 0,
+      content: "夕阳下，林渊停下脚步。",
+      matchUtf16Start: 4,
+      matchUtf16End: 6,
+      searchMode: "like_short_fallback",
+    });
+    expect(hit.searchMode).toBe("like_short_fallback");
   });
 });
