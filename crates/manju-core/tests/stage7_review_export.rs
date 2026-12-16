@@ -223,15 +223,82 @@ async fn test_quality_review_docx_export_and_consistent_backup_restore() {
         .await
         .unwrap();
 
+    let mut draft_content = ver.content.clone();
+    draft_content.title = "未批准的草稿".to_string();
+    let draft = core
+        .save_script_draft(SaveScriptDraftInput {
+            project_id: proj.id.clone(),
+            episode_id: ep.id.clone(),
+            version_id: Some(ver.id.clone()),
+            content: draft_content,
+            revision_note: None,
+            chars_per_minute: Some(240.0),
+        })
+        .await
+        .unwrap();
+    let pool = core.get_project_pool_for_id(&proj.id).await.unwrap();
+    sqlx::query("UPDATE episodes SET needs_revalidation = 1 WHERE id = ?")
+        .bind(&ep.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE model_profiles SET enabled = 0 WHERE is_default = 1")
+        .execute(core.app_pool())
+        .await
+        .unwrap();
+
+    let partial = core
+        .run_episode_review(RunReviewInput {
+            project_id: proj.id.clone(),
+            episode_id: ep.id.clone(),
+            script_version_id: None,
+        })
+        .await
+        .unwrap();
+    assert!(partial.skipped_reason.is_some());
+    assert_eq!(partial.script_version_id, ver.id);
+    assert!(
+        partial
+            .issues
+            .iter()
+            .all(|issue| issue.issue_type == "duration_compliance")
+    );
+    let pending = || {
+        sqlx::query_scalar::<_, bool>("SELECT needs_revalidation FROM episodes WHERE id = ?")
+            .bind(&ep.id)
+            .fetch_one(&pool)
+    };
+    assert!(pending().await.unwrap());
+    sqlx::query("UPDATE model_profiles SET enabled = 1 WHERE is_default = 1")
+        .execute(core.app_pool())
+        .await
+        .unwrap();
+    let draft_review = core
+        .run_episode_review(RunReviewInput {
+            project_id: proj.id.clone(),
+            episode_id: ep.id.clone(),
+            script_version_id: Some(draft.id.clone()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(draft_review.script_version_id, draft.id);
+    assert!(pending().await.unwrap());
+
     // 1. Run 12-dimension quality review (deterministic too_short + 2 AI issues = 3 issues)
     let issues = core
         .run_episode_quality_review(RunReviewInput {
             project_id: proj.id.clone(),
             episode_id: ep.id.clone(),
-            script_version_id: Some(ver.id.clone()),
+            script_version_id: None,
         })
         .await
         .expect("run review");
+    assert!(
+        issues
+            .iter()
+            .all(|issue| issue.script_version_id.as_deref() == Some(&ver.id))
+    );
+    assert!(!pending().await.unwrap());
 
     assert!(issues.len() >= 3);
     assert!(issues.iter().any(|i| i.severity == "critical"));
@@ -269,6 +336,11 @@ async fn test_quality_review_docx_export_and_consistent_backup_restore() {
             .await
             .expect("export script");
         assert!(res.bytes_written > 0);
+        if fmt == ExportFormat::Txt {
+            let exported = std::fs::read_to_string(&res.output_path).unwrap();
+            assert!(exported.contains("v1"));
+            assert!(!exported.contains("未批准的草稿"));
+        }
         if fmt == ExportFormat::Docx {
             let f = std::fs::File::open(&res.output_path).unwrap();
             let mut z = ZipArchive::new(f).unwrap();
@@ -341,8 +413,11 @@ async fn test_quality_review_docx_export_and_consistent_backup_restore() {
         .list_script_versions(&restored.id, &ep.id)
         .await
         .unwrap();
-    assert_eq!(restored_vers.len(), 1);
-    assert!(restored_vers[0].is_approved);
+    assert_eq!(restored_vers.len(), 2);
+    assert_eq!(restored_vers[0].id, draft.id);
+    assert!(!restored_vers[0].is_approved);
+    assert_eq!(restored_vers[1].id, ver.id);
+    assert!(restored_vers[1].is_approved);
 
     core.shutdown().await;
     core2.shutdown().await;

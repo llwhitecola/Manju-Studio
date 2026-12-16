@@ -381,7 +381,7 @@ export function ProjectSettingsPage() {
             <CardHeader>
               <CardTitle className="text-sm text-red-300">危险操作区</CardTitle>
               <CardDescription>
-                删除项目将移除该项目目录与独立 project.db，需二次输入项目名称确认。
+                删除项目将移除项目目录与数据库。旧版项目内的备份会先迁移到独立 Backups 目录。请输入项目名称确认删除。
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">

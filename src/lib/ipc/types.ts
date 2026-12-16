@@ -106,6 +106,18 @@ export const ModelProfileSummarySchema = z.object({
 });
 export type ModelProfileSummary = z.infer<typeof ModelProfileSummarySchema>;
 
+export const AnalysisDispatchPlanSchema = z.object({
+  confirmationKey: z.string(),
+  requiresConfirmation: z.boolean(),
+  modelName: z.string(),
+  destination: z.string(),
+  configRevision: z.number(),
+  documentVersion: z.number(),
+  chapters: z.array(z.string()),
+  wordCount: z.number(),
+});
+export type AnalysisDispatchPlan = z.infer<typeof AnalysisDispatchPlanSchema>;
+
 export const JobSummarySchema = z.object({
   id: z.string(),
   projectId: z.string(),
@@ -729,6 +741,21 @@ export const ReviewIssueDtoSchema = z.object({
   updatedAt: z.string(),
 });
 export type ReviewIssueDto = z.infer<typeof ReviewIssueDtoSchema>;
+
+export const ReviewTargetDtoSchema = z.object({
+  id: z.string(),
+  versionNumber: z.number(),
+  isApproved: z.boolean(),
+});
+export type ReviewTargetDto = z.infer<typeof ReviewTargetDtoSchema>;
+
+export const ReviewResultDtoSchema = z.object({
+  scriptVersionId: z.string(),
+  versionNumber: z.number(),
+  skippedReason: z.string().nullable(),
+  issues: z.array(ReviewIssueDtoSchema),
+});
+export type ReviewResultDto = z.infer<typeof ReviewResultDtoSchema>;
 
 export const ExportFormatSchema = z.enum(["txt", "markdown", "docx", "json"]);
 export type ExportFormat = z.infer<typeof ExportFormatSchema>;

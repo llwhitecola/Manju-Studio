@@ -8,18 +8,22 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-async fn spawn_analysis_mock_ollama() -> String {
+async fn spawn_analysis_mock_ollama(
+    book_requests: tokio::sync::mpsc::UnboundedSender<String>,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().unwrap();
 
     tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
+            let book_requests = book_requests.clone();
             tokio::spawn(async move {
                 let mut buf = vec![0_u8; 65536];
                 let n = socket.read(&mut buf).await.unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]).to_string();
 
                 let body = if req.contains("全书分析报告") {
+                    let _ = book_requests.send(req);
                     json!({
                         "message": {
                             "content": json!({
@@ -123,7 +127,8 @@ async fn spawn_analysis_mock_ollama() -> String {
 
 #[tokio::test]
 async fn test_four_layer_analysis_evidence_verification_and_approved_protection() {
-    let base_url = spawn_analysis_mock_ollama().await;
+    let (book_requests, mut book_inbox) = tokio::sync::mpsc::unbounded_channel();
+    let base_url = spawn_analysis_mock_ollama(book_requests).await;
     let temp = TempDir::new().unwrap();
     let core = ManjuCore::initialize(temp.path().to_path_buf())
         .await
@@ -302,6 +307,62 @@ async fn test_four_layer_analysis_evidence_verification_and_approved_protection(
     .unwrap();
     let recovered = core.recover_stale_jobs(&proj.id).await.unwrap();
     assert_eq!(recovered, 1);
+
+    book_inbox.try_recv().expect("original book request");
+    let pool = core.get_project_pool_for_id(&proj.id).await.unwrap();
+    sqlx::query("UPDATE chapter_summaries SET summary = 'OLD_DOCUMENT_MARKER'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let v2 = temp.path().join("revised.txt");
+    std::fs::write(&v2, "第一章 新版开场\n新版的唯一章节内容。").unwrap();
+    let preview = core
+        .preview_novel_import(
+            ImportPreviewRequest {
+                project_id: proj.id.clone(),
+                file_path: v2.to_string_lossy().into_owned(),
+                encoding_override: None,
+                custom_chapter_regex: None,
+            },
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    core.commit_novel_import(
+        ImportCommitRequest {
+            project_id: proj.id.clone(),
+            preview_id: preview.preview_id,
+            chapter_overrides: None,
+        },
+        CancellationToken::new(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(
+        core.get_latest_book_analysis(&proj.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        core.run_book_synthesis(&proj.id)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("当前原著版本")
+    );
+    assert!(book_inbox.try_recv().is_err());
+    let new_job = core
+        .enqueue_novel_analysis_job(&proj.id, None, false)
+        .await
+        .unwrap();
+    core.run_analysis_job(&proj.id, &new_job.id).await.unwrap();
+    core.run_book_synthesis(&proj.id).await.unwrap();
+    let new_request = book_inbox.try_recv().unwrap();
+    assert!(new_request.contains("新版开场"));
+    assert!(!new_request.contains("OLD_DOCUMENT_MARKER"));
 
     core.shutdown().await;
 }

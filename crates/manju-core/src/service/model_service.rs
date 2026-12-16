@@ -389,31 +389,33 @@ impl ManjuCore {
         &self,
         task_type: AiTaskType,
     ) -> ManjuResult<(ModelProfileDetail, Arc<dyn AiProvider>)> {
-        let routed_id: Option<String> =
-            sqlx::query_scalar("SELECT model_profile_id FROM task_routes WHERE task_type = ?")
-                .bind(task_type.as_str())
-                .fetch_optional(self.app_pool())
-                .await?;
+        self.resolve_configured_provider_for_task(task_type)
+            .await?
+            .ok_or_else(|| {
+                ManjuError::Validation(format!(
+                    "任务「{}」未配置专属模型，且没有已启用的默认模型",
+                    task_type.as_str()
+                ))
+            })
+    }
 
-        let target_id = match routed_id {
-            Some(id) => id,
-            None => {
-                let default_id: Option<String> = sqlx::query_scalar(
-                    "SELECT id FROM model_profiles WHERE is_default = 1 AND enabled = 1 LIMIT 1",
-                )
-                .fetch_optional(self.app_pool())
-                .await?;
-
-                default_id.ok_or_else(|| {
-                    ManjuError::Validation(format!(
-                        "任务「{}」未配置专属模型，且没有已启用的默认模型",
-                        task_type.as_str()
-                    ))
-                })?
-            }
-        };
-
-        self.build_provider_by_id(&target_id).await
+    pub(crate) async fn resolve_configured_provider_for_task(
+        &self,
+        task_type: AiTaskType,
+    ) -> ManjuResult<Option<(ModelProfileDetail, Arc<dyn AiProvider>)>> {
+        let target_id: Option<String> = sqlx::query_scalar(
+            "SELECT COALESCE(
+                (SELECT model_profile_id FROM task_routes WHERE task_type = ?),
+                (SELECT id FROM model_profiles WHERE is_default = 1 AND enabled = 1 LIMIT 1)
+            )",
+        )
+        .bind(task_type.as_str())
+        .fetch_one(self.app_pool())
+        .await?;
+        match target_id {
+            Some(id) => Ok(Some(self.build_provider_by_id(&id).await?)),
+            None => Ok(None),
+        }
     }
 
     pub async fn build_provider_by_id(

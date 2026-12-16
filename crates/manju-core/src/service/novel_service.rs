@@ -75,11 +75,20 @@ impl ManjuCore {
             if cancel_blocking.is_cancelled() {
                 return Err(ManjuError::Cancelled("用户取消了小说解析".to_string()));
             }
-            let hash = compute_file_sha256(&path_for_blocking)?;
+            let extension = path_for_blocking
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy();
+            let snapshot = tempfile::Builder::new()
+                .suffix(&format!(".{extension}"))
+                .tempfile()?
+                .into_temp_path();
+            std::fs::copy(&path_for_blocking, &snapshot)?;
+            let hash = compute_file_sha256(&snapshot)?;
             if cancel_blocking.is_cancelled() {
                 return Err(ManjuError::Cancelled("用户取消了小说解析".to_string()));
             }
-            let parsed = parse_source_file(&path_for_blocking, encoding_override.as_deref())?;
+            let parsed = parse_source_file(&snapshot, encoding_override.as_deref())?;
             if cancel_blocking.is_cancelled() {
                 return Err(ManjuError::Cancelled("用户取消了小说解析".to_string()));
             }
@@ -186,18 +195,37 @@ impl ManjuCore {
             message: "正在留存原著原始文件...".to_string(),
         });
 
-        std::fs::copy(&staged.original_path, &dest_path)?;
+        let original_path = staged.original_path.clone();
+        let expected_hash = staged.content_hash.clone();
+        let archived = tokio::task::spawn_blocking(move || -> ManjuResult<tempfile::TempPath> {
+            let dest_parent = dest_path.parent().expect("archive path has a parent");
+            let temp = tempfile::NamedTempFile::new_in(dest_parent)?.into_temp_path();
+            let source = crate::security::validate_safe_input_path(
+                &original_path.to_string_lossy(),
+                &["txt", "epub", "docx"],
+            )?;
+            std::fs::copy(source, &temp)?;
+            if compute_file_sha256(&temp)? != expected_hash {
+                return Err(ManjuError::Conflict(
+                    "原文件在预览后发生变化，请重新解析并预览后再导入".to_string(),
+                ));
+            }
+            temp.persist_noclobber(&dest_path).map_err(|e| e.error)?;
+            Ok(tempfile::TempPath::try_from_path(dest_path)?)
+        })
+        .await
+        .map_err(|e| ManjuError::Internal(format!("归档任务异常: {e}")))??;
 
         let pool = self.get_project_pool_for_id(&request.project_id).await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         let next_version: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(doc_version), 0) + 1 FROM source_documents WHERE project_id = ?",
         )
         .bind(&request.project_id)
-        .fetch_one(&pool)
+        .fetch_one(&mut *tx)
         .await?;
 
         let now = now_utc_iso();
-        let mut tx = pool.begin().await?;
 
         let commit_result: ManjuResult<()> = async {
             sqlx::query(
@@ -306,11 +334,11 @@ impl ManjuCore {
 
         if let Err(err) = commit_result {
             let _ = tx.rollback().await;
-            let _ = std::fs::remove_file(&dest_path);
             return Err(err);
         }
 
         tx.commit().await?;
+        archived.keep().map_err(|e| e.error)?;
         self.remove_staged_preview(&request.preview_id).await;
 
         on_progress(ImportProgressEvent {

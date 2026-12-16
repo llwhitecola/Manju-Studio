@@ -14,14 +14,14 @@ pub mod security;
 pub mod service;
 
 pub use adaptation::types::*;
-pub use analysis::JobControlRegistry;
 pub use analysis::types::*;
+pub use analysis::{AnalysisDispatchPlan, AnalysisExecution, JobControlRegistry};
 pub use domain::*;
 pub use error::{AppErrorDto, ManjuError, ManjuResult};
 pub use export::{BackupResultDto, ExportFormat, ExportRequest, ExportResultDto, ExportScope};
 pub use import::types::*;
 pub use providers::traits::{AiProvider, EmbeddingProvider};
 pub use providers::types::*;
-pub use review::{ReviewIssueDto, RunReviewInput};
+pub use review::{ReviewIssueDto, ReviewResultDto, ReviewTargetDto, RunReviewInput};
 pub use script::types::*;
 pub use service::ManjuCore;

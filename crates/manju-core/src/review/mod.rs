@@ -39,6 +39,23 @@ pub struct RunReviewInput {
     pub script_version_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewTargetDto {
+    pub id: String,
+    pub version_number: i64,
+    pub is_approved: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewResultDto {
+    pub script_version_id: String,
+    pub version_number: i64,
+    pub skipped_reason: Option<String>,
+    pub issues: Vec<ReviewIssueDto>,
+}
+
 fn review_issues_schema() -> Value {
     json!({
         "type": "object",
@@ -62,31 +79,62 @@ fn review_issues_schema() -> Value {
 }
 
 impl ManjuCore {
-    /// 运行 12 维质量审核（确定性时长检查 + AI 深度一致性审核）。
-    /// 严禁自动修改任何已确认剧本，仅产出待人工确认的 `review_issues`。
+    pub async fn review_target(
+        &self,
+        project_id: &str,
+        episode_id: &str,
+    ) -> ManjuResult<Option<ReviewTargetDto>> {
+        let pool = self.get_project_pool_for_id(project_id).await?;
+        let query = format!(
+            "SELECT id, version_number, is_approved FROM script_versions WHERE id = ({})",
+            crate::script::service::DEFAULT_SCRIPT_VERSION_SQL
+        );
+        Ok(sqlx::query_as(&query)
+            .bind(episode_id)
+            .fetch_optional(&pool)
+            .await?)
+    }
+
     pub async fn run_episode_quality_review(
         &self,
         input: RunReviewInput,
     ) -> ManjuResult<Vec<ReviewIssueDto>> {
-        let pool = self.get_project_pool_for_id(&input.project_id).await?;
+        Ok(self.run_episode_review(input).await?.issues)
+    }
 
-        let target_version_id = match input.script_version_id {
-            Some(vid) if !vid.trim().is_empty() => vid,
-            _ => {
-                let latest: Option<String> = sqlx::query_scalar(
-                    "SELECT id FROM script_versions WHERE episode_id = ? ORDER BY version_number DESC LIMIT 1",
-                )
+    pub async fn run_episode_review(&self, input: RunReviewInput) -> ManjuResult<ReviewResultDto> {
+        let pool = self.get_project_pool_for_id(&input.project_id).await?;
+        let episode_updated: String =
+            sqlx::query_scalar("SELECT updated_at FROM episodes WHERE id = ?")
                 .bind(&input.episode_id)
                 .fetch_optional(&pool)
-                .await?;
-                latest.ok_or_else(|| {
-                    ManjuError::Validation(
-                        "该分集尚未生成任何剧本版本，无法执行质量审核".to_string(),
-                    )
-                })?
+                .await?
+                .ok_or_else(|| ManjuError::NotFound("指定分集不存在".to_string()))?;
+        let target_version_id = match input
+            .script_version_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+        {
+            Some(id) => id.to_string(),
+            None => {
+                self.review_target(&input.project_id, &input.episode_id)
+                    .await?
+                    .ok_or_else(|| {
+                        ManjuError::Validation(
+                            "该分集尚未生成任何剧本版本，无法执行质量审核".to_string(),
+                        )
+                    })?
+                    .id
             }
         };
-
+        let version_revision: String = sqlx::query_scalar(
+            "SELECT content_json FROM script_versions WHERE id = ? AND episode_id = ?",
+        )
+        .bind(&target_version_id)
+        .bind(&input.episode_id)
+        .fetch_optional(&pool)
+        .await?
+        .ok_or_else(|| ManjuError::Validation("待审核版本不属于当前分集".to_string()))?;
         let ver = self
             .get_script_version(&input.project_id, &target_version_id, None)
             .await?;
@@ -119,15 +167,12 @@ impl ManjuCore {
             ));
         }
 
-        // 2. AI 11-dimension consistency review (skip only when no model configured; propagate Security/Auth/DB errors)
-        let resolved_provider = match self
-            .resolve_provider_for_task(AiTaskType::QualityReview)
-            .await
-        {
-            Ok(pair) => Some(pair),
-            Err(ManjuError::Validation(_)) => None,
-            Err(err) => return Err(err),
-        };
+        let resolved_provider = self
+            .resolve_configured_provider_for_task(AiTaskType::QualityReview)
+            .await?;
+        let skipped_reason = resolved_provider
+            .is_none()
+            .then(|| "未配置质量审核模型，已跳过 11 项 AI 检查".to_string());
         if let Some((profile, provider)) = resolved_provider {
             let ctx = build_episode_context_pack(
                 &pool,
@@ -195,7 +240,19 @@ impl ManjuCore {
 
         // Persist issues (without touching script_versions!)
         let now = now_utc_iso();
-        let mut tx = pool.begin().await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (current_revision, current_episode_timestamp): (String, String) = sqlx::query_as(
+            "SELECT v.content_json, e.updated_at FROM script_versions v
+             JOIN episodes e ON e.id = v.episode_id WHERE v.id = ?",
+        )
+        .bind(&target_version_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if current_revision != version_revision || current_episode_timestamp != episode_updated {
+            return Err(ManjuError::Conflict(
+                "审核期间剧本或分集上下文已变更，请重新审核".to_string(),
+            ));
+        }
         for (itype, sev, desc, sugg) in new_issues {
             sqlx::query(
                 "INSERT INTO review_issues (
@@ -216,17 +273,34 @@ impl ManjuCore {
             .execute(&mut *tx)
             .await?;
         }
-        // Clear needs_revalidation flag on this episode once reviewed
-        sqlx::query("UPDATE episodes SET needs_revalidation = 0, updated_at = ? WHERE id = ?")
-            .bind(&now)
-            .bind(&input.episode_id)
-            .execute(&mut *tx)
-            .await?;
+        let default_version_id: Option<String> =
+            sqlx::query_scalar(crate::script::service::DEFAULT_SCRIPT_VERSION_SQL)
+                .bind(&input.episode_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if skipped_reason.is_none() && default_version_id.as_deref() == Some(&target_version_id) {
+            sqlx::query("UPDATE episodes SET needs_revalidation = 0, reviewed_script_version_id = ? WHERE id = ?")
+                .bind(&target_version_id)
+                .bind(&input.episode_id)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
 
-        info!(episode_id = %input.episode_id, "Quality review finished");
-        self.list_review_issues(&input.project_id, Some(&input.episode_id))
-            .await
+        info!(episode_id = %input.episode_id, full_review = skipped_reason.is_none(), "Episode review finished");
+        let issues = self
+            .list_review_issues_for_version(
+                &input.project_id,
+                Some(&input.episode_id),
+                Some(&target_version_id),
+            )
+            .await?;
+        Ok(ReviewResultDto {
+            script_version_id: target_version_id,
+            version_number: ver.version_number,
+            skipped_reason,
+            issues,
+        })
     }
 
     pub async fn list_review_issues(
@@ -234,28 +308,25 @@ impl ManjuCore {
         project_id: &str,
         episode_id: Option<&str>,
     ) -> ManjuResult<Vec<ReviewIssueDto>> {
+        self.list_review_issues_for_version(project_id, episode_id, None)
+            .await
+    }
+
+    pub async fn list_review_issues_for_version(
+        &self,
+        project_id: &str,
+        episode_id: Option<&str>,
+        version_id: Option<&str>,
+    ) -> ManjuResult<Vec<ReviewIssueDto>> {
         let pool = self.get_project_pool_for_id(project_id).await?;
-        let rows = if let Some(eid) = episode_id {
-            sqlx::query(
-                "SELECT id, project_id, episode_id, script_version_id, scene_id, issue_type,
-                        severity, description, suggestion, evidence_id, status, created_at, updated_at
-                 FROM review_issues WHERE episode_id = ?
-                 ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, created_at DESC",
-            )
-            .bind(eid)
-            .fetch_all(&pool)
-            .await?
-        } else {
-            sqlx::query(
-                "SELECT id, project_id, episode_id, script_version_id, scene_id, issue_type,
-                        severity, description, suggestion, evidence_id, status, created_at, updated_at
-                 FROM review_issues WHERE project_id = ?
-                 ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, created_at DESC",
-            )
-            .bind(project_id)
-            .fetch_all(&pool)
-            .await?
-        };
+        let rows = sqlx::query(
+            "SELECT id, project_id, episode_id, script_version_id, scene_id, issue_type,
+                    severity, description, suggestion, evidence_id, status, created_at, updated_at
+             FROM review_issues WHERE project_id = ?
+               AND (?2 IS NULL OR episode_id = ?2) AND (?3 IS NULL OR script_version_id = ?3)
+             ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, created_at DESC",
+        )
+        .bind(project_id).bind(episode_id).bind(version_id).fetch_all(&pool).await?;
 
         rows.into_iter()
             .map(|r| {

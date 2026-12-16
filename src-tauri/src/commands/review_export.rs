@@ -1,6 +1,6 @@
 use manju_core::{
     AppErrorDto, BackupResultDto, ExportRequest, ExportResultDto, ProjectDetail, ReviewIssueDto,
-    RunReviewInput,
+    ReviewResultDto, ReviewTargetDto, RunReviewInput,
 };
 use tauri::State;
 
@@ -10,10 +10,23 @@ use crate::app_state::AppState;
 pub async fn review_run_episode(
     state: State<'_, AppState>,
     input: RunReviewInput,
-) -> Result<Vec<ReviewIssueDto>, AppErrorDto> {
+) -> Result<ReviewResultDto, AppErrorDto> {
     state
         .core
-        .run_episode_quality_review(input)
+        .run_episode_review(input)
+        .await
+        .map_err(|e| e.to_dto())
+}
+
+#[tauri::command]
+pub async fn review_target_get(
+    state: State<'_, AppState>,
+    project_id: String,
+    episode_id: String,
+) -> Result<Option<ReviewTargetDto>, AppErrorDto> {
+    state
+        .core
+        .review_target(&project_id, &episode_id)
         .await
         .map_err(|e| e.to_dto())
 }
@@ -23,10 +36,15 @@ pub async fn review_issues_list(
     state: State<'_, AppState>,
     project_id: String,
     episode_id: Option<String>,
+    script_version_id: Option<String>,
 ) -> Result<Vec<ReviewIssueDto>, AppErrorDto> {
     state
         .core
-        .list_review_issues(&project_id, episode_id.as_deref())
+        .list_review_issues_for_version(
+            &project_id,
+            episode_id.as_deref(),
+            script_version_id.as_deref(),
+        )
         .await
         .map_err(|e| e.to_dto())
 }

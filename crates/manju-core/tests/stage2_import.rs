@@ -528,3 +528,51 @@ async fn test_large_novels_100k_txt_300k_docx_500k_epub() {
 
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn changed_input_after_preview_is_not_archived() {
+    let temp = TempDir::new().unwrap();
+    let (core, project_id) = setup_project(&temp, "预览快照").await;
+    let path = temp.path().join("changing.txt");
+    std::fs::write(&path, "第一章 原始\n预览版本的内容。").unwrap();
+    let preview = core
+        .preview_novel_import(
+            ImportPreviewRequest {
+                project_id: project_id.clone(),
+                file_path: path.to_string_lossy().into_owned(),
+                encoding_override: None,
+                custom_chapter_regex: None,
+            },
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    std::fs::write(&path, "第一章 已更改\n与预览不同的内容。").unwrap();
+    let result = core
+        .commit_novel_import(
+            ImportCommitRequest {
+                project_id: project_id.clone(),
+                preview_id: preview.preview_id,
+                chapter_overrides: None,
+            },
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await;
+    assert!(matches!(result, Err(manju_core::ManjuError::Conflict(_))));
+    let pool = core.get_project_pool_for_id(&project_id).await.unwrap();
+    let documents: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM source_documents")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(documents, 0);
+    let project = core.get_project(&project_id).await.unwrap();
+    assert!(
+        std::fs::read_dir(std::path::Path::new(&project.root_path).join("source"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    core.shutdown().await;
+}

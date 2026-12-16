@@ -325,15 +325,14 @@ impl ManjuCore {
             ExportScope::StoryBible => {}
         }
 
+        let pool = self.get_project_pool_for_id(&req.project_id).await?;
         let mut bundles = Vec::new();
         for ep in target_episodes {
-            // Prefer approved version, fallback to latest version
-            let chosen_id = if let Some(aid) = ep.approved_script_version_id {
-                Some(aid)
-            } else {
-                let vers = self.list_script_versions(&req.project_id, &ep.id).await?;
-                vers.first().map(|v| v.id.clone())
-            };
+            let chosen_id: Option<String> =
+                sqlx::query_scalar(crate::script::service::DEFAULT_SCRIPT_VERSION_SQL)
+                    .bind(&ep.id)
+                    .fetch_one(&pool)
+                    .await?;
             if let Some(vid) = chosen_id {
                 let ver = self.get_script_version(&req.project_id, &vid, None).await?;
                 bundles.push(ExportEpisodeBundle {

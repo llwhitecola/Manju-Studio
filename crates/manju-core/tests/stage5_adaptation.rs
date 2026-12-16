@@ -194,6 +194,50 @@ async fn test_adaptation_plan_revisions_seasons_and_episode_outlines() {
     .await
     .unwrap();
 
+    let old_ids: Vec<_> = core
+        .list_chapters(&proj.id, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    std::fs::write(
+        &txt_path,
+        "第一章 重修山门\n新版一。\n\n第二章 改写断剑\n新版二。\n",
+    )
+    .unwrap();
+    let preview = core
+        .preview_novel_import(
+            ImportPreviewRequest {
+                project_id: proj.id.clone(),
+                file_path: txt_path.to_string_lossy().into_owned(),
+                encoding_override: None,
+                custom_chapter_regex: None,
+            },
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    core.commit_novel_import(
+        ImportCommitRequest {
+            project_id: proj.id.clone(),
+            preview_id: preview.preview_id,
+            chapter_overrides: None,
+        },
+        CancellationToken::new(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let current_ids: std::collections::HashSet<_> = core
+        .list_chapters(&proj.id, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert!(old_ids.iter().all(|id| !current_ids.contains(id)));
     // 1. Generate v1 plan
     let plan_v1 = core
         .generate_adaptation_plan(GenerateAdaptationPlanInput {
@@ -211,7 +255,12 @@ async fn test_adaptation_plan_revisions_seasons_and_episode_outlines() {
     assert_eq!(plan_v1.revision, 1);
     assert_eq!(plan_v1.changes.len(), 2);
     assert!(
-        !plan_v1.changes[0].source_chapter_ids.is_empty(),
+        !plan_v1.changes[0].source_chapter_ids.is_empty()
+            && plan_v1
+                .changes
+                .iter()
+                .flat_map(|c| &c.source_chapter_ids)
+                .all(|id| current_ids.contains(id)),
         "adaptation changes must link to real source chapter IDs"
     );
 
@@ -275,7 +324,12 @@ async fn test_adaptation_plan_revisions_seasons_and_episode_outlines() {
 
     assert_eq!(episodes.len(), 2);
     assert_eq!(episodes[0].beats.len(), 2);
-    assert!(episodes[0].beats[0].source_chapter_id.is_some());
+    assert!(
+        episodes[0].beats[0]
+            .source_chapter_id
+            .as_ref()
+            .is_some_and(|id| current_ids.contains(id))
+    );
 
     // Edit & reorder episodes
     core.upsert_episode(UpsertEpisodeOutlineInput {

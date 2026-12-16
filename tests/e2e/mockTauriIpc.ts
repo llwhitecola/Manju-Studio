@@ -18,6 +18,7 @@ export async function installMockTauriIpc(page: Page, options: MockIpcOptions = 
     const state = {
       onboardingCompleted: opts.onboardingCompleted ?? true,
       failModelTest: opts.failModelTest ?? false,
+      analysisJob: null as null | { id: string; projectId: string; taskType: string; status: string; progress: number; currentStep: string; lastError: null; createdAt: string; updatedAt: string },
       privacyMode: "local_only" as "local_only" | "hybrid" | "cloud_first",
       projects: [
         {
@@ -626,7 +627,28 @@ export async function installMockTauriIpc(page: Page, options: MockIpcOptions = 
           return created;
         }
         case "job_list":
-          return [];
+          return state.analysisJob ? [state.analysisJob] : [];
+        case "analysis_dashboard_get":
+          return {
+            totalChapters: state.chapters.length, analyzedChapters: 0, failedChapters: 0,
+            pendingChapters: state.chapters.length, characterCount: 0, relationshipCount: 0,
+            worldRuleCount: 0, factionCount: 0, timelineCount: 0, foreshadowingCount: 0,
+            hasBookAnalysis: false, recentJobs: state.analysisJob ? [state.analysisJob] : [],
+          };
+        case "analysis_book_get":
+          return null;
+        case "analysis_dispatch_preview":
+          return {
+            confirmationKey: "confirmed-mock-scope", requiresConfirmation: true,
+            modelName: "chapter-review", destination: "https://model.invalid",
+            configRevision: 2, documentVersion: 1, chapters: ["第 1 章《山门异变》"], wordCount: 500,
+          };
+        case "analysis_start":
+          if (args.confirmationKey !== "confirmed-mock-scope") throw new Error("Missing mock confirmation");
+          return state.analysisJob = {
+            id: "mock-analysis-job", projectId: String(args.projectId), taskType: "novel_analysis",
+            status: "running", progress: 0, currentStep: "等待执行章节", lastError: null, createdAt: now, updatedAt: now,
+          };
         case "source_document_list":
           return state.documents;
         case "novel_import_preview": {
@@ -906,10 +928,12 @@ export async function installMockTauriIpc(page: Page, options: MockIpcOptions = 
               },
             ],
           };
+        case "review_target_get":
+          return { id: "script-v2", versionNumber: 2, isApproved: true };
         case "review_issues_list":
           return state.reviewIssues;
         case "review_run_episode":
-          return state.reviewIssues;
+          return { scriptVersionId: "script-v2", versionNumber: 2, skippedReason: null, issues: state.reviewIssues };
         case "review_issue_update_status": {
           const issId = String(args.issueId);
           const st = String(args.status);

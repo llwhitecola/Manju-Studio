@@ -128,14 +128,32 @@ test.describe("Manju Studio Core UI E2E (Mock IPC)", () => {
     await expect(page.getByText(/版本对比：v1 → v2/)).toBeVisible();
     await expect(page.getByText(/场景 #2 · added/)).toBeVisible();
 
-    // Edit title, save new version, and approve
+    // Approving a dirty draft must first save it and then approve the ID returned by save.
     const titleInput = page.locator("input").filter({ hasValue: /寒山暮雪立门前/ }).first();
     await titleInput.fill("第一集：寒山暮雪立门前（终审版）");
-    await page.getByRole("button", { name: "保存版本" }).click();
-    await expect(page.getByText(/已保存剧本 v3/)).toBeVisible();
-
-    await page.getByRole("button", { name: "批准定稿" }).click();
+    await page.getByRole("button", { name: "保存并批准" }).click();
     await expect(page.getByText(/已批准剧本 v3/)).toBeVisible();
+    await expect(titleInput).toHaveValue("第一集：寒山暮雪立门前（终审版）");
+  });
+
+  test("逐章分析在发送原著前确认实际模型和范围", async ({ page }) => {
+    await installMockTauriIpc(page);
+    await page.goto("/");
+    await page.locator("aside").getByRole("button", { name: "小说分析" }).click();
+    const start = page.getByRole("button", { name: "开始全书逐章分析" });
+    const dismissed = page.waitForEvent("dialog").then(async (dialog) => {
+      expect(dialog.message()).toContain("https://model.invalid");
+      expect(dialog.message()).toContain("chapter-review");
+      expect(dialog.message()).toContain("第 1 章《山门异变》");
+      await dialog.dismiss();
+    });
+    await start.click();
+    await dismissed;
+    await expect(page.getByText("等待执行章节")).toHaveCount(0);
+    const accepted = page.waitForEvent("dialog").then((dialog) => dialog.accept());
+    await start.click();
+    await accepted;
+    await expect(page.getByText("逐章分析任务正在运行。")).toBeVisible();
   });
 
   test("9. Quality review run, severity filter, and manual issue status update", async ({ page }) => {

@@ -33,6 +33,7 @@ pub struct ManjuCore {
     project_pools: Arc<RwLock<HashMap<String, SqlitePool>>>,
     staged_previews: Arc<RwLock<HashMap<String, StagedImportPreview>>>,
     job_controls: Arc<JobControlRegistry>,
+    pub(crate) backup_file_operations: tokio::sync::Mutex<()>,
     fts5_trigram_ready: bool,
 }
 
@@ -92,6 +93,7 @@ impl ManjuCore {
             project_pools: Arc::new(RwLock::new(HashMap::new())),
             staged_previews: Arc::new(RwLock::new(HashMap::new())),
             job_controls: Arc::new(JobControlRegistry::default()),
+            backup_file_operations: tokio::sync::Mutex::new(()),
             fts5_trigram_ready,
         })
     }
@@ -571,7 +573,30 @@ impl ManjuCore {
         .await
     }
 
+    pub(crate) fn project_backup_directory(&self, id: &str) -> ManjuResult<PathBuf> {
+        validate_uuid(id, "project_id")?;
+        let backups = self.data_root.join("Backups");
+        let project_backups = backups.join(id);
+        for path in [&backups, &project_backups] {
+            if crate::security::is_symlink_or_reparse_point(path) {
+                return Err(ManjuError::Security(
+                    "备份目录包含符号链接或重新解析点".to_string(),
+                ));
+            }
+            if !path.is_dir() {
+                match std::fs::create_dir(path) {
+                    Ok(()) => {}
+                    Err(err)
+                        if err.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
+        }
+        Ok(project_backups)
+    }
+
     pub async fn delete_project(&self, input: DeleteProjectInput) -> ManjuResult<()> {
+        let _file_operation = self.backup_file_operations.lock().await;
         validate_uuid(&input.id, "project_id")?;
         let detail = self.get_project(&input.id).await?;
         if input.confirm_name.trim() != detail.name {
@@ -580,13 +605,25 @@ impl ManjuCore {
             ));
         }
 
+        let root_path = PathBuf::from(&detail.root_path);
+        let validated = self.validate_project_root(&root_path)?;
+        let legacy = validated.join("backups");
+        if crate::security::is_symlink_or_reparse_point(&legacy) {
+            return Err(ManjuError::Security(
+                "旧版备份目录是链接，请先将备份移至独立目录".to_string(),
+            ));
+        }
+        if legacy.exists() && std::fs::read_dir(&legacy)?.next().transpose()?.is_some() {
+            let preserved = self
+                .project_backup_directory(&input.id)?
+                .join(format!("legacy-{}", Uuid::new_v4()));
+            std::fs::rename(&legacy, &preserved)?;
+        }
+
         // Close cached project.db pool before removing directory on Windows
         if let Some(pool) = self.project_pools.write().await.remove(&input.id) {
             pool.close().await;
         }
-
-        let root_path = PathBuf::from(&detail.root_path);
-        let validated = self.validate_project_root(&root_path)?;
 
         let mut atx = self.app_pool.begin().await?;
         sqlx::query("DELETE FROM project_registry WHERE id = ?")

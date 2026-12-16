@@ -1,9 +1,9 @@
 use std::io::{Read, Write};
 
 use manju_core::{
-    ActionItem, ApprovalStatus, CreateProjectInput, DialogueItem, ExportFormat, ExportRequest,
-    ExportScope, ImportCommitRequest, ImportPreviewRequest, ListProjectsQuery, ManjuCore,
-    SaveScriptDraftInput, SceneItem, ScriptContentPayload, UpsertCharacterInput,
+    ActionItem, ApprovalStatus, CreateProjectInput, DeleteProjectInput, DialogueItem, ExportFormat,
+    ExportRequest, ExportScope, ImportCommitRequest, ImportPreviewRequest, ListProjectsQuery,
+    ManjuCore, SaveScriptDraftInput, SceneItem, ScriptContentPayload, UpsertCharacterInput,
     UpsertEpisodeOutlineInput, UpsertSeasonInput,
 };
 use tempfile::TempDir;
@@ -187,10 +187,53 @@ async fn test_backup_restore_tamper_detection_integrity_and_continued_editing() 
         .await
         .unwrap();
 
+    // A highly compressible database larger than the document-import ZIP cap must round-trip.
+    sqlx::query("CREATE TABLE backup_size_test (payload BLOB NOT NULL)")
+        .execute(&ppool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO backup_size_test VALUES (zeroblob(?))")
+        .bind(33 * 1024 * 1024_i64)
+        .execute(&ppool)
+        .await
+        .unwrap();
+
     // 1. Create valid WAL-consistent backup
     let backup = core1.create_project_backup(&proj.id, None).await.unwrap();
     assert!(backup.bytes_written > 0);
     assert!(backup.file_count >= 2);
+    let backup_path = std::path::Path::new(&backup.backup_path);
+    assert!(!backup_path.starts_with(&proj.root_path));
+    let legacy = std::path::Path::new(&proj.root_path)
+        .join("backups")
+        .join("legacy.zip");
+    std::fs::copy(backup_path, &legacy).unwrap();
+
+    let source_dir = std::path::Path::new(&proj.root_path).join("source");
+    let source = std::fs::read_dir(source_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let source_file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(source.path())
+        .unwrap();
+    let original_length = source_file.metadata().unwrap().len();
+    let backup_bytes = std::fs::read(backup_path).unwrap();
+    source_file.set_len(256 * 1024 * 1024 + 1).unwrap();
+    let rejected = core1
+        .create_project_backup(&proj.id, Some(backup.backup_path.clone()))
+        .await;
+    source_file.set_len(original_length).unwrap();
+    drop(source_file);
+    assert!(
+        rejected
+            .unwrap_err()
+            .to_string()
+            .contains("超过剩余大小上限")
+    );
+    assert_eq!(std::fs::read(backup_path).unwrap(), backup_bytes);
 
     // 2. Test restoring into a fresh workspace
     let temp2 = TempDir::new().unwrap();
@@ -268,6 +311,11 @@ async fn test_backup_restore_tamper_detection_integrity_and_continued_editing() 
         .await
         .unwrap();
     assert_eq!(integrity, "ok");
+    let restored_bytes: i64 = sqlx::query_scalar("SELECT length(payload) FROM backup_size_test")
+        .fetch_one(&rpool)
+        .await
+        .unwrap();
+    assert_eq!(restored_bytes, 33 * 1024 * 1024);
 
     let fk_errs: Vec<(String,)> = sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
         .fetch_all(&rpool)
@@ -323,6 +371,28 @@ async fn test_backup_restore_tamper_detection_integrity_and_continued_editing() 
         .expect("export after restore");
     assert!(exp.bytes_written > 0);
 
+    core1
+        .delete_project(DeleteProjectInput {
+            id: proj.id.clone(),
+            confirm_name: proj.name,
+        })
+        .await
+        .unwrap();
+    assert!(backup_path.is_file());
+    assert!(!legacy.exists());
+    let preserved_legacy = std::fs::read_dir(backup_path.parent().unwrap())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path().join("legacy.zip"))
+        .find(|path| path.is_file())
+        .expect("legacy backup preserved outside project root");
+    assert!(std::fs::metadata(preserved_legacy).unwrap().len() > 0);
+    let same_workspace = core1
+        .restore_project_backup(&backup.backup_path, None)
+        .await
+        .unwrap();
+    assert_eq!(same_workspace.id, proj.id);
+    assert_eq!(same_workspace.chapter_count, 10);
     core1.shutdown().await;
     core2.shutdown().await;
 }

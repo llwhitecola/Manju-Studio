@@ -20,6 +20,7 @@ import type {
   BookAnalysisDto,
   ChapterAnalysisDetailDto,
   ChapterSummaryDto,
+  JobSummary,
 } from "@/lib/ipc/types";
 import { formatIsoTime } from "@/lib/utils";
 import { useAppStore } from "@/stores/useAppStore";
@@ -57,24 +58,24 @@ export function AnalysisDashboardPage() {
   }
 
   useEffect(() => {
+    if (!activeProject) return;
     void refreshAll();
     let disposed = false;
-    let unlisten: (() => void) | undefined;
+    const listeners: (() => void)[] = [];
+    function saveListener(unlisten: () => void) {
+      if (disposed) unlisten();
+      else listeners.push(unlisten);
+    }
+    void ipc.onAnalysisExecutionError(activeProject.id, setError).then(saveListener).catch(() => {});
     void ipc
       .onJobStatusChanged(() => {
         if (!disposed) void refreshAll();
       })
-      .then((fn) => {
-        if (disposed) {
-          fn();
-        } else {
-          unlisten = fn;
-        }
-      })
+      .then(saveListener)
       .catch(() => {});
     return () => {
       disposed = true;
-      if (unlisten) unlisten();
+      listeners.forEach((unlisten) => unlisten());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProject?.id]);
@@ -112,7 +113,7 @@ export function AnalysisDashboardPage() {
     setNotice(null);
     try {
       const job = await ipc.analysisStart(activeProject.id, null, forceRerun);
-      setNotice(`已启动后台持久化分析任务（ID: ${job.id.slice(0, 8)}）`);
+      if (job) showJobState(job);
       await refreshAll();
     } catch (err) {
       setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
@@ -127,7 +128,34 @@ export function AnalysisDashboardPage() {
     setError(null);
     try {
       const job = await ipc.analysisStart(activeProject.id, [chapterId], true);
-      setNotice(`已触发单章重跑任务（ID: ${job.id.slice(0, 8)}），已确认圣经条目不会被覆盖`);
+      if (job) showJobState(job);
+      await refreshAll();
+    } catch (err) {
+      setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  function showJobState(job: JobSummary) {
+    const messages: Record<string, string> = {
+      running: "逐章分析任务正在运行。",
+      pending: "任务已存在，请点击继续执行。",
+      paused: "任务已暂停，请点击继续执行。",
+      completed: "该范围已分析完成，可选择强制重新分析。",
+      failed: "该任务已失败，可在任务中心重试。",
+      cancelled: "该任务已取消，可在任务中心继续剩余章节。",
+      unknown_outcome: "任务存在结果未知的步骤，请在任务中心确认重试或跳过。",
+    };
+    setNotice(messages[job.status] ?? job.currentStep ?? job.status);
+  }
+
+  async function handleJobAction(action: () => Promise<JobSummary | null>) {
+    setBusyAction("job");
+    setError(null);
+    setNotice(null);
+    try {
+      await action();
       await refreshAll();
     } catch (err) {
       setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
@@ -311,7 +339,7 @@ export function AnalysisDashboardPage() {
                 <Badge variant="outline">{latestJob.status}</Badge>
               </CardTitle>
               <CardDescription>
-                {latestJob.currentStep ?? "—"} · 进度 {Math.round(latestJob.progress * 100)}%
+                {latestJob.currentStep ?? "—"}{latestJob.lastError ? ` · ${latestJob.lastError}` : ""} · 进度 {Math.round(latestJob.progress * 100)}%
               </CardDescription>
             </div>
             <div className="flex items-center gap-1.5">
@@ -319,7 +347,8 @@ export function AnalysisDashboardPage() {
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => void ipc.jobPause(activeProject.id, latestJob.id).then(refreshAll)}
+                  disabled={busyAction !== null}
+                  onClick={() => void handleJobAction(() => ipc.jobPause(activeProject.id, latestJob.id))}
                 >
                   <Pause className="h-3.5 w-3.5" />
                   暂停
@@ -328,20 +357,22 @@ export function AnalysisDashboardPage() {
               {(latestJob.status === "paused" || latestJob.status === "pending") && (
                 <Button
                   size="sm"
-                  onClick={() => void ipc.jobResume(activeProject.id, latestJob.id).then(refreshAll)}
+                  disabled={busyAction !== null}
+                  onClick={() => void handleJobAction(() => ipc.jobResume(activeProject.id, latestJob.id))}
                 >
                   <Play className="h-3.5 w-3.5" />
                   继续
                 </Button>
               )}
-              {latestJob.status === "failed" && (
+              {(latestJob.status === "failed" || latestJob.status === "cancelled") && (
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={() => void ipc.jobRetry(activeProject.id, latestJob.id).then(refreshAll)}
+                  disabled={busyAction !== null}
+                  onClick={() => void handleJobAction(() => ipc.jobRetry(activeProject.id, latestJob.id))}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  重试失败章节
+                  {latestJob.status === "cancelled" ? "继续剩余章节" : "重试失败章节"}
                 </Button>
               )}
               {(latestJob.status === "running" ||
@@ -350,7 +381,8 @@ export function AnalysisDashboardPage() {
                 <Button
                   size="sm"
                   variant="destructive"
-                  onClick={() => void ipc.jobCancel(activeProject.id, latestJob.id).then(refreshAll)}
+                  disabled={busyAction !== null}
+                  onClick={() => void handleJobAction(() => ipc.jobCancel(activeProject.id, latestJob.id))}
                 >
                   <Square className="h-3.5 w-3.5" />
                   取消

@@ -5,6 +5,7 @@ import {
   AdaptationPlanDtoSchema,
   AiRunRawOutputDtoSchema,
   AnalysisDashboardDtoSchema,
+  AnalysisDispatchPlanSchema,
   AppBootstrapInfoSchema,
   AppErrorDtoSchema,
   BackupResultDtoSchema,
@@ -32,6 +33,8 @@ import {
   ProviderHealthSchema,
   RelationshipDtoSchema,
   ReviewIssueDtoSchema,
+  ReviewResultDtoSchema,
+  ReviewTargetDtoSchema,
   ScriptDiffDtoSchema,
   ScriptVersionDtoSchema,
   SearchHitDtoSchema,
@@ -78,6 +81,8 @@ import {
   type ProviderType,
   type RelationshipDto,
   type ReviewIssueDto,
+  type ReviewResultDto,
+  type ReviewTargetDto,
   type SceneItem,
   type ScriptContentPayload,
   type ScriptDiffDto,
@@ -133,6 +138,39 @@ async function callCommand<T>(
   } catch (err) {
     throw normalizeIpcError(err);
   }
+}
+
+async function confirmAnalysisDispatch(
+  projectId: string,
+  chapterIds: string[] | null,
+  jobId: string | null
+): Promise<string | null> {
+  const plan = await callCommand(
+    "analysis_dispatch_preview",
+    { projectId, chapterIds, jobId },
+    AnalysisDispatchPlanSchema
+  );
+  if (!plan.requiresConfirmation) return plan.confirmationKey;
+  const chapterNames = plan.chapters.length <= 8
+    ? plan.chapters.join("、")
+    : `${plan.chapters[0]} 至 ${plan.chapters.at(-1)}范围内本次待处理的章节`;
+  const approved = window.confirm([
+    "允许将原著发送给远程模型？",
+    `任务：逐章摘要与实体提取\n模型：${plan.modelName}（配置 v${plan.configRevision}）`,
+    `接收方：${plan.destination}`,
+    `发送范围：原著 v${plan.documentVersion} 的 ${plan.chapters.length} 章，约 ${plan.wordCount.toLocaleString()} 字。\n${chapterNames}\n发送这些章节的标题和原著正文。`,
+  ].join("\n\n"));
+  return approved ? plan.confirmationKey : null;
+}
+
+async function continueAnalysisJob(
+  command: "job_resume" | "job_retry",
+  projectId: string,
+  jobId: string
+): Promise<JobSummary | null> {
+  const confirmationKey = await confirmAnalysisDispatch(projectId, null, jobId);
+  if (confirmationKey === null) return null;
+  return callCommand(command, { projectId, jobId, confirmationKey }, JobSummarySchema);
 }
 
 export const ipc = {
@@ -391,19 +429,22 @@ export const ipc = {
   analysisDashboardGet: (projectId: string): Promise<AnalysisDashboardDto> =>
     callCommand("analysis_dashboard_get", { projectId }, AnalysisDashboardDtoSchema),
 
-  analysisStart: (
+  analysisStart: async (
     projectId: string,
     chapterIds?: string[] | null,
     forceRerun = false
-  ): Promise<JobSummary> =>
-    callCommand(
+  ): Promise<JobSummary | null> => {
+    const confirmationKey = await confirmAnalysisDispatch(projectId, chapterIds ?? null, null);
+    if (confirmationKey === null) return null;
+    return callCommand(
       "analysis_start",
-      { projectId, chapterIds: chapterIds ?? null, forceRerun },
+      { projectId, chapterIds: chapterIds ?? null, forceRerun, confirmationKey },
       JobSummarySchema
-    ),
+    );
+  },
 
-  jobResume: (projectId: string, jobId: string): Promise<JobSummary> =>
-    callCommand("job_resume", { projectId, jobId }, JobSummarySchema),
+  jobResume: (projectId: string, jobId: string): Promise<JobSummary | null> =>
+    continueAnalysisJob("job_resume", projectId, jobId),
 
   jobPause: (projectId: string, jobId: string): Promise<JobSummary> =>
     callCommand("job_pause", { projectId, jobId }, JobSummarySchema),
@@ -411,8 +452,13 @@ export const ipc = {
   jobCancel: (projectId: string, jobId: string): Promise<JobSummary> =>
     callCommand("job_cancel", { projectId, jobId }, JobSummarySchema),
 
-  jobRetry: (projectId: string, jobId: string): Promise<JobSummary> =>
-    callCommand("job_retry", { projectId, jobId }, JobSummarySchema),
+  jobRetry: (projectId: string, jobId: string): Promise<JobSummary | null> =>
+    continueAnalysisJob("job_retry", projectId, jobId),
+
+  onAnalysisExecutionError: (projectId: string, onError: (message: string) => void): Promise<UnlistenFn> =>
+    listen<[string, AppErrorDto]>("job:execution_error", ({ payload }) => {
+      if (payload[0] === projectId) onError(normalizeIpcError(payload[1]).message);
+    }),
 
   jobResolveUnknownStep: (
     projectId: string,
@@ -731,13 +777,16 @@ export const ipc = {
     projectId: string;
     episodeId: string;
     scriptVersionId?: string | null;
-  }): Promise<ReviewIssueDto[]> =>
-    callCommand("review_run_episode", { input }, z.array(ReviewIssueDtoSchema)),
+  }): Promise<ReviewResultDto> =>
+    callCommand("review_run_episode", { input }, ReviewResultDtoSchema),
 
-  reviewIssuesList: (projectId: string, episodeId?: string | null): Promise<ReviewIssueDto[]> =>
+  reviewTargetGet: (projectId: string, episodeId: string): Promise<ReviewTargetDto | null> =>
+    callCommand("review_target_get", { projectId, episodeId }, ReviewTargetDtoSchema.nullable()),
+
+  reviewIssuesList: (projectId: string, episodeId: string, scriptVersionId: string): Promise<ReviewIssueDto[]> =>
     callCommand(
       "review_issues_list",
-      { projectId, episodeId: episodeId ?? null },
+      { projectId, episodeId, scriptVersionId },
       z.array(ReviewIssueDtoSchema)
     ),
 

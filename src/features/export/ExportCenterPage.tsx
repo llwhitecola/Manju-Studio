@@ -247,7 +247,7 @@ export function ExportCenterPage() {
             项目完整性备份与迁机恢复
           </CardTitle>
           <CardDescription>
-            备份包采用 SQLite VACUUM INTO 一致性快照 + SHA-256 校验清单，严禁包含任何 API Key 或 DPAPI 密文
+            默认保存到应用数据的独立 Backups 目录。备份包含项目数据库快照、原著文件和 SHA-256 校验清单。
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 text-xs">

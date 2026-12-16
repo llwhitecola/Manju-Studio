@@ -174,7 +174,11 @@ export function ScriptEditorPage() {
     );
   }
 
+  const savedContent = activeVersion?.content;
+  const hasUnsavedChanges = draft !== null && JSON.stringify(draft) !== JSON.stringify(savedContent);
+
   function applyDraftChange(next: ScriptContentPayload) {
+    if (busy) return;
     if (draft) {
       setUndoStack((prev) => [...prev.slice(-29), draft]);
       setRedoStack([]);
@@ -184,7 +188,7 @@ export function ScriptEditorPage() {
   }
 
   function handleUndo() {
-    if (undoStack.length === 0 || !draft) return;
+    if (busy || undoStack.length === 0 || !draft) return;
     const prev = undoStack[undoStack.length - 1];
     setUndoStack((s) => s.slice(0, -1));
     setRedoStack((s) => [...s, draft]);
@@ -193,7 +197,7 @@ export function ScriptEditorPage() {
   }
 
   function handleRedo() {
-    if (redoStack.length === 0 || !draft) return;
+    if (busy || redoStack.length === 0 || !draft) return;
     const next = redoStack[redoStack.length - 1];
     setRedoStack((s) => s.slice(0, -1));
     setUndoStack((s) => [...s, draft]);
@@ -265,14 +269,30 @@ export function ScriptEditorPage() {
   }
 
   async function handleApprove() {
-    if (!activeProject || !selectedEpisodeId || !activeVersionId) return;
+    if (!activeProject || !selectedEpisodeId || !activeVersionId || !draft) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
+      let versionId = activeVersionId;
+      if (hasUnsavedChanges) {
+        const saved = await ipc.scriptSaveDraft({
+          projectId: activeProject.id,
+          episodeId: selectedEpisodeId,
+          versionId,
+          content: draft,
+        });
+        versionId = saved.id;
+        setActiveVersionId(saved.id);
+        setVersions((list) => [saved, ...list.filter((version) => version.id !== saved.id)]
+          .sort((a, b) => b.versionNumber - a.versionNumber));
+        setDraft(saved.content);
+        setNotice(`已保存剧本 v${saved.versionNumber}，等待批准`);
+      }
       const approved = await ipc.scriptApproveVersion(
         activeProject.id,
         selectedEpisodeId,
-        activeVersionId
+        versionId
       );
       setNotice(`已批准剧本 v${approved.versionNumber}，并已生成供下一集衔接的连续性快照`);
       await loadVersions(selectedEpisodeId, approved.id);
@@ -364,7 +384,7 @@ export function ScriptEditorPage() {
               </Button>
               <Button size="sm" variant="outline" disabled={busy || !activeVersionId} onClick={() => void handleApprove()}>
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                批准定稿
+                {hasUnsavedChanges ? "保存并批准" : "批准定稿"}
               </Button>
             </>
           )}
@@ -387,6 +407,7 @@ export function ScriptEditorPage() {
         <Card className="lg:col-span-3">
           <CardContent className="p-3 space-y-3 text-xs">
             <select
+                  disabled={busy}
               value={selectedSeasonId ?? ""}
               onChange={(e) => setSelectedSeasonId(e.target.value)}
               className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
@@ -448,6 +469,7 @@ export function ScriptEditorPage() {
                   <div className="flex items-center gap-2">
                     <span className="text-muted-foreground">剧本版本：</span>
                     <select
+                      disabled={busy}
                       value={activeVersionId ?? ""}
                       onChange={(e) => {
                         const chosen = versions.find((v) => v.id === e.target.value);
@@ -557,14 +579,15 @@ export function ScriptEditorPage() {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() =>
+                    disabled={busy}
+                    onClick={() => {
                       setDraft({
                         title: "新分集剧本",
                         synopsis: "",
                         endingHook: "",
                         scenes: [emptyScene(1)],
-                      })
-                    }
+                      });
+                    }}
                   >
                     <Plus className="h-3.5 w-3.5" />
                     手动新建空白剧本

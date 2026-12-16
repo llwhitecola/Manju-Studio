@@ -146,6 +146,7 @@ ManjuStudio/
 │   └── secrets/                     # DPAPI 加密后的密钥密文文件（按 api_key_reference 索引）
 ├── Logs/                            # 脱敏滚动日志文件
 ├── Models/                          # 可选本地词表/缓存目录
+├── Backups/<project_uuid>/           # 独立的一致性备份与迁出的旧版备份
 └── Projects/
     └── <project_uuid>/
         ├── project.db               # 项目唯一权威数据库（SQLite WAL）
@@ -156,7 +157,7 @@ ManjuStudio/
         ├── scripts/                 # 可选导出的剧本副本
         ├── exports/                 # 用户主动导出的 TXT/MD/DOCX/JSON
         ├── cache/                   # 可重建的临时缓存
-        └── backups/                 # 一致性备份快照（不含密钥）
+        └── backups/                 # 兼容旧版的项目内备份目录
 ```
 
 ---
@@ -176,9 +177,13 @@ ManjuStudio/
 - **导入与阅读**：`novel_import_preview`, `novel_import_commit`, `novel_import_cancel`, `chapter_list`, `chapter_get_segments`, `chapter_split`, `chapter_merge`, `chapter_reorder`, `novel_search`
 - **模型与隐私**：`model_profile_list`, `model_profile_upsert`, `model_profile_delete`, `model_profile_test`, `model_profile_list_remote_models`, `task_route_get_all`, `task_route_update`, `privacy_policy_get`, `privacy_policy_update`
 - **任务调度**：`job_list`, `job_get`, `job_pause`, `job_resume`, `job_cancel`, `job_retry`
-- **分析与圣经**：`analysis_start`, `analysis_rerun_chapter`, `bible_characters_list`, `bible_entity_upsert`, `bible_entity_set_approval`, `bible_evidence_resolve`
+- **分析与圣经**：`analysis_dispatch_preview`, `analysis_start`（可指定单章）, `bible_characters_list`, `bible_entity_upsert`, `bible_entity_set_approval`, `bible_evidence_resolve`
 - **改编与剧本**：`adaptation_generate_plan`, `adaptation_generate_episodes`, `script_generate_episode`, `script_save_draft`, `script_approve_version`, `script_diff_versions`, `script_estimate_duration`
-- **审核与导出**：`review_run_episode`, `review_issue_update_status`, `export_generate`
+- **审核与导出**：`review_target_get`, `review_run_episode`, `review_issues_list`, `review_issue_update_status`, `export_generate`
+
+逐章分析先通过 `analysis_dispatch_preview` 获取模型、接收地址、配置版本及章节发送范围。远程请求由用户确认后，`analysis_start`、`job_resume` 或 `job_retry` 携带 `confirmationKey`。启动执行前重新核对实际路由与内容范围。`job:execution_error` 携带项目 ID 和 `AppErrorDto`。
+
+`review_run_episode` 返回实际剧本版本、跳过 AI 检查的原因和该版本的问题记录。`review_target_get` 与导出共用默认版本规则。`review_issues_list` 支持按 `scriptVersionId` 查询。
 
 ### 3.3 文本偏移与编码约定
 - Rust 与 SQLite 内部统一使用 **UTF-8 字节偏移**（并保证落在 `str::is_char_boundary` 边界），同时以 `segment_id` 作为主证据定位键。

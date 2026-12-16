@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use manju_core::{
-    CreateProjectInput, ImportCommitRequest, ImportPreviewRequest, ManjuCore, ProviderType,
-    UpsertModelProfileInput,
+    AiTaskType, CreateProjectInput, ImportCommitRequest, ImportPreviewRequest, ManjuCore,
+    PrivacyMode, ProviderType, UpsertModelProfileInput,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -11,17 +11,22 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-async fn spawn_counting_ollama(counter: Arc<AtomicUsize>) -> String {
+async fn spawn_counting_ollama(
+    counter: Arc<AtomicUsize>,
+    release: Arc<tokio::sync::Semaphore>,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().unwrap();
 
     tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
             let cnt = counter.clone();
+            let release = release.clone();
             tokio::spawn(async move {
                 let mut buf = vec![0_u8; 65536];
                 let _ = socket.read(&mut buf).await.unwrap_or(0);
                 cnt.fetch_add(1, Ordering::SeqCst);
+                release.acquire().await.unwrap().forget();
 
                 let body = json!({
                     "message": {
@@ -58,32 +63,34 @@ async fn spawn_counting_ollama(counter: Arc<AtomicUsize>) -> String {
 async fn test_unknown_outcome_recovery_prevents_silent_duplicate_billing_and_supports_skip_or_retry()
  {
     let call_count = Arc::new(AtomicUsize::new(0));
-    let base_url = spawn_counting_ollama(call_count.clone()).await;
+    let release = Arc::new(tokio::sync::Semaphore::new(2));
+    let base_url = spawn_counting_ollama(call_count.clone(), release.clone()).await;
 
     let temp = TempDir::new().unwrap();
     let core = ManjuCore::initialize(temp.path().to_path_buf())
         .await
         .expect("init");
 
-    core.upsert_model_profile(UpsertModelProfileInput {
-        id: None,
-        name: "Mock Recovery Ollama".to_string(),
-        provider_type: ProviderType::Ollama,
-        base_url,
-        api_path: None,
-        model_name: "qwen2.5:14b".to_string(),
-        api_key: None,
-        clear_api_key: false,
-        context_length: 16384,
-        max_output_tokens: 1024,
-        temperature: 0.1,
-        timeout_secs: 15,
-        max_concurrency: 2,
-        is_default: true,
-        enabled: true,
-    })
-    .await
-    .unwrap();
+    let local = core
+        .upsert_model_profile(UpsertModelProfileInput {
+            id: None,
+            name: "Mock Recovery Ollama".to_string(),
+            provider_type: ProviderType::Ollama,
+            base_url,
+            api_path: None,
+            model_name: "qwen2.5:14b".to_string(),
+            api_key: None,
+            clear_api_key: false,
+            context_length: 16384,
+            max_output_tokens: 1024,
+            temperature: 0.1,
+            timeout_secs: 15,
+            max_concurrency: 2,
+            is_default: true,
+            enabled: true,
+        })
+        .await
+        .unwrap();
 
     let proj = core
         .create_project(CreateProjectInput {
@@ -236,6 +243,135 @@ async fn test_unknown_outcome_recovery_prevents_silent_duplicate_billing_and_sup
     assert_eq!(paused.status, "paused");
     let cancelled = core.cancel_job(&proj.id, &job2.id).await.unwrap();
     assert_eq!(cancelled.status, "cancelled");
+
+    let chapters = core.list_chapters(&proj.id, None).await.unwrap();
+    let first_chapter = vec![chapters[0].id.clone()];
+    let cancelled_before_run = core
+        .enqueue_novel_analysis_job(&proj.id, Some(first_chapter.clone()), false)
+        .await
+        .unwrap();
+    core.cancel_job(&proj.id, &cancelled_before_run.id)
+        .await
+        .unwrap();
+    let restarted = core
+        .enqueue_novel_analysis_job(&proj.id, Some(first_chapter), false)
+        .await
+        .unwrap();
+    assert_ne!(cancelled_before_run.id, restarted.id);
+    assert_eq!(restarted.status, "pending");
+    core.cancel_job(&proj.id, &restarted.id).await.unwrap();
+
+    let blocked = core
+        .enqueue_novel_analysis_job(&proj.id, None, true)
+        .await
+        .unwrap();
+    let run = core
+        .start_analysis_execution(&proj.id, &blocked.id, false, None)
+        .await
+        .unwrap();
+    let core = Arc::new(core);
+    let runner = tokio::spawn({
+        let core = core.clone();
+        async move { core.execute_analysis_job(run).await.unwrap() }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while call_count.load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let pausing = core.pause_job(&proj.id, &blocked.id).await.unwrap();
+    assert_eq!(pausing.status, "running");
+    assert!(
+        core.start_analysis_execution(&proj.id, &blocked.id, false, None)
+            .await
+            .is_err()
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(call_count.load(Ordering::SeqCst), 3);
+    release.add_permits(1);
+    assert_eq!(runner.await.unwrap().status, "paused");
+    assert_eq!(
+        core.list_job_steps(&proj.id, &blocked.id).await.unwrap()[0].status,
+        "completed"
+    );
+    release.add_permits(2);
+    assert_eq!(
+        core.run_analysis_job(&proj.id, &blocked.id)
+            .await
+            .unwrap()
+            .status,
+        "completed"
+    );
+    assert_eq!(call_count.load(Ordering::SeqCst), 5);
+
+    core.set_privacy_mode(PrivacyMode::Hybrid).await.unwrap();
+    let remote = core
+        .upsert_model_profile(UpsertModelProfileInput {
+            id: None,
+            name: "Remote Mock Configuration".to_string(),
+            provider_type: ProviderType::Ollama,
+            base_url: "https://test-model.invalid".to_string(),
+            api_path: None,
+            model_name: "remote-a".to_string(),
+            api_key: None,
+            clear_api_key: false,
+            context_length: 16384,
+            max_output_tokens: 1024,
+            temperature: 0.1,
+            timeout_secs: 15,
+            max_concurrency: 2,
+            is_default: false,
+            enabled: true,
+        })
+        .await
+        .unwrap();
+    core.set_task_route(AiTaskType::ChapterSummary, Some(remote.id))
+        .await
+        .unwrap();
+    let plan = core
+        .preview_analysis_dispatch(&proj.id, None, None)
+        .await
+        .unwrap();
+    assert!(plan.requires_confirmation);
+    assert_eq!(plan.destination, "https://test-model.invalid");
+    assert_eq!(plan.chapters.len(), 3);
+    assert!(
+        core.enqueue_novel_analysis_job(&proj.id, None, true)
+            .await
+            .is_err()
+    );
+    let remote_job = core
+        .enqueue_confirmed_analysis_job(&proj.id, None, true, Some(&plan.confirmation_key))
+        .await
+        .unwrap();
+    assert!(
+        core.start_analysis_execution(&proj.id, &remote_job.id, false, None)
+            .await
+            .is_err()
+    );
+    core.set_task_route(AiTaskType::ChapterSummary, Some(local.id))
+        .await
+        .unwrap();
+    assert!(
+        core.start_analysis_execution(
+            &proj.id,
+            &remote_job.id,
+            false,
+            Some(&plan.confirmation_key)
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        core.get_job_summary(&proj.id, &remote_job.id)
+            .await
+            .unwrap()
+            .status,
+        "pending"
+    );
+    assert_eq!(call_count.load(Ordering::SeqCst), 5);
 
     core.shutdown().await;
 }

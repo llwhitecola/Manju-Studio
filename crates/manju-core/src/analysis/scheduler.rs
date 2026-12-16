@@ -27,47 +27,10 @@ use crate::service::ManjuCore;
 
 #[derive(Default)]
 pub struct JobControlRegistry {
-    cancel_tokens: RwLock<HashMap<String, CancellationToken>>,
-    pause_flags: RwLock<HashMap<String, bool>>,
     model_semaphores: RwLock<HashMap<String, (usize, Arc<Semaphore>)>>,
 }
 
 impl JobControlRegistry {
-    pub async fn register_job(&self, job_id: &str) -> CancellationToken {
-        let token = CancellationToken::new();
-        self.cancel_tokens
-            .write()
-            .await
-            .insert(job_id.to_string(), token.clone());
-        self.pause_flags
-            .write()
-            .await
-            .insert(job_id.to_string(), false);
-        token
-    }
-
-    pub async fn request_pause(&self, job_id: &str) {
-        self.pause_flags
-            .write()
-            .await
-            .insert(job_id.to_string(), true);
-    }
-
-    pub async fn is_paused(&self, job_id: &str) -> bool {
-        *self.pause_flags.read().await.get(job_id).unwrap_or(&false)
-    }
-
-    pub async fn request_cancel(&self, job_id: &str) {
-        if let Some(tok) = self.cancel_tokens.read().await.get(job_id) {
-            tok.cancel();
-        }
-    }
-
-    pub async fn cleanup_job(&self, job_id: &str) {
-        self.cancel_tokens.write().await.remove(job_id);
-        self.pause_flags.write().await.remove(job_id);
-    }
-
     pub async fn semaphore_for_model(
         &self,
         profile_id: &str,
@@ -86,6 +49,202 @@ impl JobControlRegistry {
     }
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisDispatchPlan {
+    pub confirmation_key: String,
+    pub requires_confirmation: bool,
+    pub model_name: String,
+    pub destination: String,
+    pub config_revision: i64,
+    pub document_version: i64,
+    pub chapters: Vec<String>,
+    pub word_count: i64,
+}
+
+#[derive(serde::Serialize, sqlx::FromRow)]
+struct AnalysisChapter {
+    id: String,
+    chapter_number: i64,
+    title: String,
+    word_count: i64,
+    content: String,
+    segment_ids: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct AnalysisStep {
+    id: String,
+    target_ref: String,
+    status: String,
+}
+
+impl AnalysisStep {
+    fn chapter_id(&self) -> &str {
+        self.target_ref.split('|').next().unwrap_or_default()
+    }
+
+    fn is_finished(&self) -> bool {
+        matches!(self.status.as_str(), "completed" | "skipped")
+    }
+}
+
+struct AnalysisScope {
+    document_id: String,
+    document_version: i64,
+    chapters: Vec<AnalysisChapter>,
+}
+
+pub struct AnalysisExecution {
+    project: crate::domain::ProjectDetail,
+    pool: SqlitePool,
+    job_id: String,
+    attempt: i64,
+    document_id: String,
+    chapters: HashMap<String, String>,
+    profile: crate::providers::ModelProfileDetail,
+    provider: Arc<dyn AiProvider>,
+}
+
+async fn analysis_steps(
+    conn: &mut sqlx::SqliteConnection,
+    job_id: &str,
+) -> ManjuResult<Vec<AnalysisStep>> {
+    Ok(sqlx::query_as(
+        "SELECT id, COALESCE(target_ref, '') AS target_ref, status
+         FROM job_steps WHERE job_id = ? ORDER BY step_no",
+    )
+    .bind(job_id)
+    .fetch_all(conn)
+    .await?)
+}
+
+async fn analysis_scope(
+    conn: &mut sqlx::SqliteConnection,
+    project_id: &str,
+    chapter_ids: Option<&[String]>,
+) -> ManjuResult<AnalysisScope> {
+    let (document_id, document_version): (String, i64) = sqlx::query_as(
+        "SELECT id, doc_version FROM source_documents WHERE project_id = ? ORDER BY doc_version DESC LIMIT 1",
+    )
+    .bind(project_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| ManjuError::Validation("请先导入小说并确认章节目录".to_string()))?;
+    let ids_json = chapter_ids.map(|ids| json!(ids).to_string());
+    let chapters: Vec<AnalysisChapter> = sqlx::query_as(
+        "SELECT id, chapter_number, title, word_count, content, COALESCE((
+             SELECT group_concat(id, ',') FROM (
+                 SELECT id FROM source_segments WHERE chapter_id = chapters.id ORDER BY segment_index
+             )
+         ), '') AS segment_ids FROM chapters
+         WHERE document_id = ? AND is_ignored = 0
+           AND (?2 IS NULL OR id IN (SELECT value FROM json_each(?2)))
+         ORDER BY chapter_number, id",
+    )
+    .bind(&document_id)
+    .bind(ids_json)
+    .fetch_all(conn)
+    .await?;
+    if chapter_ids.is_some_and(|ids| {
+        chapters.len() != ids.iter().collect::<std::collections::HashSet<_>>().len()
+    }) {
+        return Err(ManjuError::Conflict(
+            "任务包含已忽略、已删除或旧版原著章节，请重新选择分析范围".to_string(),
+        ));
+    }
+    Ok(AnalysisScope {
+        document_id,
+        document_version,
+        chapters,
+    })
+}
+
+impl AnalysisScope {
+    fn dispatch_plan(
+        &self,
+        project_id: &str,
+        profile: &crate::providers::ModelProfileDetail,
+    ) -> ManjuResult<AnalysisDispatchPlan> {
+        let (mut url, local) = crate::security::validate_provider_base_url(&profile.base_url)?;
+        url.set_query(None);
+        url.set_fragment(None);
+        let content_keys: Vec<_> = self.chapters.iter().map(chapter_scope_key).collect();
+        let confirmation_key = sha256_hex(
+            &json!([
+                project_id,
+                self.document_id,
+                content_keys,
+                profile.id,
+                profile.config_revision,
+                profile.base_url,
+                profile.api_path,
+                profile.model_name,
+            ])
+            .to_string(),
+        );
+        Ok(AnalysisDispatchPlan {
+            confirmation_key,
+            requires_confirmation: !local && !self.chapters.is_empty(),
+            model_name: profile.model_name.clone(),
+            destination: url.origin().ascii_serialization(),
+            config_revision: profile.config_revision,
+            document_version: self.document_version,
+            chapters: self
+                .chapters
+                .iter()
+                .map(|c| format!("第 {} 章《{}》", c.chapter_number, c.title))
+                .collect(),
+            word_count: self.chapters.iter().map(|c| c.word_count).sum(),
+        })
+    }
+}
+
+fn chapter_scope_key(chapter: &AnalysisChapter) -> String {
+    sha256_hex(
+        &json!([
+            chapter.id,
+            chapter.chapter_number,
+            chapter.title,
+            sha256_hex(&chapter.content),
+            chapter.segment_ids,
+        ])
+        .to_string(),
+    )
+}
+
+fn verify_dispatch(plan: &AnalysisDispatchPlan, confirmation_key: Option<&str>) -> ManjuResult<()> {
+    match confirmation_key {
+        Some(key) if key == plan.confirmation_key => Ok(()),
+        None if !plan.requires_confirmation => Ok(()),
+        _ => Err(ManjuError::Conflict(
+            "模型或发送范围尚未确认或已变更，请重新核对逐章分析计划".to_string(),
+        )),
+    }
+}
+
+fn lease_deadline() -> String {
+    (Utc::now() + ChronoDuration::minutes(10)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+async fn verify_execution(
+    conn: &mut sqlx::SqliteConnection,
+    job_id: &str,
+    attempt: i64,
+) -> ManjuResult<()> {
+    let owns_job: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM jobs WHERE id = ? AND attempt = ? AND status = 'running')",
+    )
+    .bind(job_id)
+    .bind(attempt)
+    .fetch_one(conn)
+    .await?;
+    if !owns_job {
+        return Err(ManjuError::Conflict("任务执行权已释放".to_string()));
+    }
+    Ok(())
+}
+
 impl ManjuCore {
     /// 恢复因应用异常退出而租约过期的 `running` 任务：
     /// - 若存在在途 `running` 子步骤（可能已向云端/本地发送请求但尚未写库），标记为 `unknown_outcome`，
@@ -95,12 +254,13 @@ impl ManjuCore {
         let pool = self.get_project_pool_for_id(project_id).await?;
         let now = now_utc_iso();
 
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         let stale_ids: Vec<String> = sqlx::query_scalar(
             "SELECT id FROM jobs
              WHERE status = 'running' AND (lease_until IS NULL OR lease_until < ?)",
         )
         .bind(&now)
-        .fetch_all(&pool)
+        .fetch_all(&mut *tx)
         .await?;
 
         let mut recovered = 0_i64;
@@ -109,7 +269,7 @@ impl ManjuCore {
                 "SELECT COUNT(*) FROM job_steps WHERE job_id = ? AND status = 'running'",
             )
             .bind(&jid)
-            .fetch_one(&pool)
+            .fetch_one(&mut *tx)
             .await?;
 
             if inflight_steps > 0 {
@@ -122,12 +282,12 @@ impl ManjuCore {
                 .bind(reason)
                 .bind(&now)
                 .bind(&jid)
-                .execute(&pool)
+                .execute(&mut *tx)
                 .await?;
 
                 sqlx::query(
                     "UPDATE jobs
-                     SET status = 'unknown_outcome', lease_until = NULL,
+                     SET status = 'unknown_outcome', lease_until = NULL, control_request = NULL,
                          current_step = '存在结果未知的 AI 请求，待人工确认重试或跳过',
                          last_error = ?, updated_at = ?
                      WHERE id = ?",
@@ -135,22 +295,24 @@ impl ManjuCore {
                 .bind(reason)
                 .bind(&now)
                 .bind(&jid)
-                .execute(&pool)
+                .execute(&mut *tx)
                 .await?;
             } else {
                 sqlx::query(
                     "UPDATE jobs
-                     SET status = 'pending', lease_until = NULL, updated_at = ?
+                     SET status = CASE control_request WHEN 'pause' THEN 'paused' WHEN 'cancel' THEN 'cancelled' ELSE 'pending' END,
+                         lease_until = NULL, control_request = NULL, updated_at = ?
                      WHERE id = ?",
                 )
                 .bind(&now)
                 .bind(&jid)
-                .execute(&pool)
+                .execute(&mut *tx)
                 .await?;
             }
             recovered += 1;
         }
 
+        tx.commit().await?;
         Ok(recovered)
     }
 
@@ -174,6 +336,7 @@ impl ManjuCore {
 
         let pool = self.get_project_pool_for_id(project_id).await?;
         let now = now_utc_iso();
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         let res = sqlx::query(
             "UPDATE job_steps SET status = ?, last_error = NULL, updated_at = ?
              WHERE id = ? AND job_id = ? AND status = 'unknown_outcome'",
@@ -182,7 +345,7 @@ impl ManjuCore {
         .bind(&now)
         .bind(step_id)
         .bind(job_id)
-        .execute(&pool)
+        .execute(&mut *tx)
         .await?;
 
         if res.rows_affected() == 0 {
@@ -195,7 +358,7 @@ impl ManjuCore {
             "SELECT COUNT(*) FROM job_steps WHERE job_id = ? AND status = 'unknown_outcome'",
         )
         .bind(job_id)
-        .fetch_one(&pool)
+        .fetch_one(&mut *tx)
         .await?;
 
         if remaining_unknown == 0 {
@@ -206,425 +369,548 @@ impl ManjuCore {
             )
             .bind(&now)
             .bind(job_id)
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
         }
 
+        tx.commit().await?;
         self.get_job_summary(project_id, job_id).await
     }
 
-    /// 创建持久化章节分析任务（每章独立 job_step），带幂等键防重复提交。
+    pub async fn preview_analysis_dispatch(
+        &self,
+        project_id: &str,
+        chapter_ids: Option<Vec<String>>,
+        job_id: Option<&str>,
+    ) -> ManjuResult<AnalysisDispatchPlan> {
+        let pool = self.get_project_pool_for_id(project_id).await?;
+        let (profile, _) = self
+            .resolve_provider_for_task(AiTaskType::ChapterSummary)
+            .await?;
+        let mut tx = pool.begin().await?;
+        let scope = if let Some(job_id) = job_id {
+            let steps = analysis_steps(&mut tx, job_id).await?;
+            let ids: Vec<_> = steps
+                .iter()
+                .filter(|step| !step.is_finished())
+                .map(|step| step.chapter_id().to_string())
+                .collect();
+            analysis_scope(&mut tx, project_id, Some(&ids)).await?
+        } else {
+            analysis_scope(&mut tx, project_id, chapter_ids.as_deref()).await?
+        };
+        tx.commit().await?;
+        scope.dispatch_plan(project_id, &profile)
+    }
+
     pub async fn enqueue_novel_analysis_job(
         &self,
         project_id: &str,
         chapter_ids: Option<Vec<String>>,
         force_rerun: bool,
     ) -> ManjuResult<JobSummary> {
+        self.enqueue_confirmed_analysis_job(project_id, chapter_ids, force_rerun, None)
+            .await
+    }
+
+    pub async fn enqueue_confirmed_analysis_job(
+        &self,
+        project_id: &str,
+        chapter_ids: Option<Vec<String>>,
+        force_rerun: bool,
+        confirmation_key: Option<&str>,
+    ) -> ManjuResult<JobSummary> {
         let pool = self.get_project_pool_for_id(project_id).await?;
         let (profile, _) = self
             .resolve_provider_for_task(AiTaskType::ChapterSummary)
             .await?;
-
-        let target_chapters: Vec<(String, i64, String)> = match chapter_ids {
-            Some(ids) if !ids.is_empty() => {
-                let mut rows = Vec::new();
-                for cid in ids {
-                    let r = sqlx::query(
-                        "SELECT id, chapter_number, title FROM chapters WHERE id = ? AND is_ignored = 0",
-                    )
-                    .bind(&cid)
-                    .fetch_optional(&pool)
-                    .await?;
-                    if let Some(row) = r {
-                        rows.push((
-                            row.try_get("id")?,
-                            row.try_get("chapter_number")?,
-                            row.try_get("title")?,
-                        ));
-                    }
-                }
-                rows
-            }
-            _ => {
-                let rows = sqlx::query(
-                    "SELECT id, chapter_number, title FROM chapters
-                     WHERE document_id = (SELECT id FROM source_documents ORDER BY doc_version DESC LIMIT 1)
-                       AND is_ignored = 0
-                     ORDER BY chapter_number ASC",
-                )
-                .fetch_all(&pool)
-                .await?;
-                rows.into_iter()
-                    .map(|r| {
-                        Ok((
-                            r.try_get::<String, _>("id")?,
-                            r.try_get::<i64, _>("chapter_number")?,
-                            r.try_get::<String, _>("title")?,
-                        ))
-                    })
-                    .collect::<Result<Vec<_>, sqlx::Error>>()?
-            }
-        };
-
-        if target_chapters.is_empty() {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let scope = analysis_scope(&mut tx, project_id, chapter_ids.as_deref()).await?;
+        if scope.chapters.is_empty() {
             return Err(ManjuError::Validation(
-                "没有可分析的有效章节，请先导入小说并确认章节目录".to_string(),
+                "没有可分析的有效章节，请先确认章节目录".to_string(),
+            ));
+        }
+        let plan = scope.dispatch_plan(project_id, &profile)?;
+        verify_dispatch(&plan, confirmation_key)?;
+        let scope_key = &plan.confirmation_key;
+
+        let existing: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM jobs WHERE json_extract(input_json, '$.scopeKey') = ?
+             AND status IN ('running', 'pending', 'paused', 'unknown_outcome')
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(scope_key)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(id) = existing {
+            tx.commit().await?;
+            return self.get_job_summary(project_id, &id).await;
+        }
+
+        let target_ids: Vec<_> = scope.chapters.iter().map(|chapter| &chapter.id).collect();
+        let uncertain: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM job_steps
+                WHERE status IN ('running', 'unknown_outcome') AND
+                  substr(target_ref, 1, instr(target_ref, '|') - 1) IN (SELECT value FROM json_each(?))
+            )",
+        )
+        .bind(json!(target_ids).to_string())
+        .fetch_one(&mut *tx)
+        .await?;
+        if uncertain {
+            return Err(ManjuError::Conflict(
+                "所选章节存在进行中或结果未知的步骤，请先在任务中心处理".to_string(),
             ));
         }
 
-        let target_sig = target_chapters
-            .iter()
-            .map(|(id, _, _)| id.as_str())
-            .collect::<Vec<_>>()
-            .join(",");
-        let rev_nonce = if force_rerun {
-            Uuid::new_v4().to_string()
-        } else {
-            "v1".to_string()
-        };
-        let idem_key = sha256_hex(&format!(
-            "{project_id}|novel_analysis|{target_sig}|{}|{rev_nonce}",
-            profile.config_revision
-        ));
-
-        // Idempotency check: if non-completed job with same key exists, return it
-        if let Some(existing_id) =
-            sqlx::query_scalar::<_, String>("SELECT id FROM jobs WHERE idempotency_key = ?")
-                .bind(&idem_key)
-                .fetch_optional(&pool)
-                .await?
-        {
-            return self.get_job_summary(project_id, &existing_id).await;
+        if !force_rerun {
+            let legacy_targets = target_ids
+                .iter()
+                .map(|id| id.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            let legacy_key = sha256_hex(&format!(
+                "{project_id}|novel_analysis|{legacy_targets}|{}|v1",
+                profile.config_revision
+            ));
+            if let Some(id) = sqlx::query_scalar::<_, String>(
+                "SELECT id FROM jobs WHERE idempotency_key = ? AND status != 'cancelled'
+                 AND json_extract(input_json, '$.modelProfileId') = ?",
+            )
+            .bind(legacy_key)
+            .bind(&profile.id)
+            .fetch_optional(&mut *tx)
+            .await?
+            {
+                tx.commit().await?;
+                return self.get_job_summary(project_id, &id).await;
+            }
         }
-
         let job_id = Uuid::new_v4().to_string();
+        let idem_key = if force_rerun {
+            format!("{scope_key}:{job_id}")
+        } else {
+            scope_key.clone()
+        };
+        if let Some((id, status)) = sqlx::query_as::<_, (String, String)>(
+            "SELECT id, status FROM jobs WHERE idempotency_key = ?",
+        )
+        .bind(&idem_key)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            if status != "cancelled" {
+                tx.commit().await?;
+                return self.get_job_summary(project_id, &id).await;
+            }
+            sqlx::query(
+                "UPDATE jobs SET idempotency_key = idempotency_key || ':' || id WHERE id = ?",
+            )
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        }
         let now = now_utc_iso();
         let input_json = json!({
-            "chapterCount": target_chapters.len(),
+            "chapterCount": scope.chapters.len(),
             "forceRerun": force_rerun,
             "modelProfileId": profile.id,
+            "scopeKey": scope_key,
         })
         .to_string();
-
-        let mut tx = pool.begin().await?;
         sqlx::query(
             "INSERT INTO jobs (
                 id, project_id, task_type, target_id, idempotency_key, status,
                 priority, attempt, max_attempts, progress, current_step, input_json,
                 created_at, updated_at
-             ) VALUES (?, ?, 'novel_analysis', NULL, ?, 'pending', 10, 0, 3, 0.0, '等待执行', ?, ?, ?)",
+             ) VALUES (?, ?, 'novel_analysis', ?, ?, 'pending', 10, 0, 3, 0.0, '等待执行', ?, ?, ?)",
         )
-        .bind(&job_id)
-        .bind(project_id)
-        .bind(&idem_key)
-        .bind(&input_json)
-        .bind(&now)
-        .bind(&now)
-        .execute(&mut *tx)
-        .await?;
-
-        for (idx, (chap_id, chap_num, chap_title)) in target_chapters.iter().enumerate() {
-            let step_id = Uuid::new_v4().to_string();
-            let target_ref = format!("{chap_id}|{chap_num}|{chap_title}");
+        .bind(&job_id).bind(project_id).bind(&scope.document_id).bind(&idem_key)
+        .bind(&input_json).bind(&now).bind(&now)
+        .execute(&mut *tx).await?;
+        for (idx, chapter) in scope.chapters.iter().enumerate() {
+            let target_ref = format!(
+                "{}|{}|{}",
+                chapter.id, chapter.chapter_number, chapter.title
+            );
             sqlx::query(
                 "INSERT INTO job_steps (
                     id, job_id, step_no, step_type, target_ref, status, attempt, updated_at
                  ) VALUES (?, ?, ?, 'chapter_analysis', ?, 'pending', 0, ?)",
             )
-            .bind(&step_id)
+            .bind(Uuid::new_v4().to_string())
             .bind(&job_id)
             .bind((idx + 1) as i64)
-            .bind(&target_ref)
+            .bind(target_ref)
             .bind(&now)
             .execute(&mut *tx)
             .await?;
         }
-
         tx.commit().await?;
         self.get_job_summary(project_id, &job_id).await
     }
 
-    /// 执行（或续跑）指定持久化分析任务；支持暂停、取消、失败跳过与单步重试。
+    pub async fn start_analysis_execution(
+        &self,
+        project_id: &str,
+        job_id: &str,
+        retry: bool,
+        confirmation_key: Option<&str>,
+    ) -> ManjuResult<AnalysisExecution> {
+        let project = self.get_project(project_id).await?;
+        let pool = self.get_project_pool_for_id(project_id).await?;
+        // This provider instance is also the one that executes the approved requests.
+        let (profile, provider) = self
+            .resolve_provider_for_task(AiTaskType::ChapterSummary)
+            .await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (status, document_id): (String, Option<String>) = sqlx::query_as(
+            "SELECT status, target_id FROM jobs WHERE id = ? AND task_type = 'novel_analysis'",
+        )
+        .bind(job_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| ManjuError::NotFound(format!("分析任务 {job_id} 不存在")))?;
+        if !(if retry {
+            matches!(status.as_str(), "failed" | "cancelled")
+        } else {
+            matches!(status.as_str(), "pending" | "paused")
+        }) {
+            return Err(ManjuError::Conflict(format!(
+                "任务当前状态为「{status}」，无法启动"
+            )));
+        }
+        let steps = analysis_steps(&mut tx, job_id).await?;
+        if steps
+            .iter()
+            .any(|step| matches!(step.status.as_str(), "running" | "unknown_outcome"))
+        {
+            return Err(ManjuError::Conflict(
+                "存在结果未知的步骤，请先在任务中心确认处理".to_string(),
+            ));
+        }
+        let ids: Vec<_> = steps
+            .iter()
+            .filter(|step| !step.is_finished())
+            .map(|step| step.chapter_id().to_string())
+            .collect();
+        let scope = analysis_scope(&mut tx, project_id, Some(&ids)).await?;
+        if document_id.is_some_and(|id| id != scope.document_id) {
+            return Err(ManjuError::Conflict(
+                "任务对应旧版原著，请从当前版本开始分析".to_string(),
+            ));
+        }
+        verify_dispatch(
+            &scope.dispatch_plan(project_id, &profile)?,
+            confirmation_key,
+        )?;
+        let now = now_utc_iso();
+        let attempt: i64 = sqlx::query_scalar(
+            "UPDATE jobs SET status = 'running', attempt = attempt + 1, target_id = ?,
+                lease_until = ?, heartbeat_at = ?, last_error = NULL, control_request = NULL,
+                current_step = '等待执行章节', updated_at = ? WHERE id = ? RETURNING attempt",
+        )
+        .bind(&scope.document_id)
+        .bind(lease_deadline())
+        .bind(&now)
+        .bind(&now)
+        .bind(job_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(AnalysisExecution {
+            project,
+            pool,
+            job_id: job_id.to_string(),
+            attempt,
+            document_id: scope.document_id,
+            chapters: scope
+                .chapters
+                .iter()
+                .map(|c| (c.id.clone(), chapter_scope_key(c)))
+                .collect(),
+            profile,
+            provider,
+        })
+    }
+
     pub async fn run_analysis_job(
         &self,
         project_id: &str,
         job_id: &str,
     ) -> ManjuResult<JobSummary> {
-        let project = self.get_project(project_id).await?;
-        let pool = self.get_project_pool_for_id(project_id).await?;
-        let (profile, provider) = self
-            .resolve_provider_for_task(AiTaskType::ChapterSummary)
-            .await?;
-
-        let lease_until = (Utc::now() + ChronoDuration::minutes(10))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let now = now_utc_iso();
-        // Atomic CAS lock: prevent duplicate concurrent runners for the same job_id
-        // and block silent execution of `unknown_outcome` jobs until user resolves them.
-        let cas = sqlx::query(
-            "UPDATE jobs SET status = 'running', attempt = attempt + 1, lease_until = ?, heartbeat_at = ?, last_error = NULL, updated_at = ?
-             WHERE id = ? AND status IN ('pending', 'paused', 'failed')",
-        )
-        .bind(&lease_until)
-        .bind(&now)
-        .bind(&now)
-        .bind(job_id)
-        .execute(&pool)
-        .await?;
-
-        if cas.rows_affected() == 0 {
-            let current = self.get_job_summary(project_id, job_id).await?;
-            if current.status == "unknown_outcome" {
-                return Ok(current);
-            }
-            return Err(ManjuError::Conflict(format!(
-                "任务当前状态为「{}」，不允许重复启动",
-                current.status
-            )));
+        let job = self.get_job_summary(project_id, job_id).await?;
+        if job.status == "unknown_outcome" {
+            return Ok(job);
         }
+        let execution = self
+            .start_analysis_execution(project_id, job_id, job.status == "failed", None)
+            .await?;
+        self.execute_analysis_job(execution).await
+    }
 
-        let cancel = self.job_controls().register_job(job_id).await;
+    pub async fn execute_analysis_job(
+        &self,
+        execution: AnalysisExecution,
+    ) -> ManjuResult<JobSummary> {
+        let pool = &execution.pool;
+        let job_id = &execution.job_id;
+        let heartbeat = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let result = sqlx::query(
+                    "UPDATE jobs SET heartbeat_at = ?, lease_until = ?
+                     WHERE id = ? AND attempt = ? AND status = 'running'",
+                )
+                .bind(now_utc_iso())
+                .bind(lease_deadline())
+                .bind(job_id)
+                .bind(execution.attempt)
+                .execute(pool)
+                .await?;
+                if result.rows_affected() == 0 {
+                    return Err(ManjuError::Conflict("任务执行权已释放".to_string()));
+                }
+            }
+        };
+        let result = tokio::select! {
+            biased;
+            result = self.execute_analysis_steps(&execution) => result,
+            result = heartbeat => result,
+        };
+        if let Err(err) = result {
+            self.record_analysis_execution_error(&execution, &err)
+                .await?;
+            return Err(err);
+        }
+        self.get_job_summary(&execution.project.id, job_id).await
+    }
+
+    async fn record_analysis_execution_error(
+        &self,
+        run: &AnalysisExecution,
+        err: &ManjuError,
+    ) -> ManjuResult<()> {
+        let mut tx = run.pool.begin_with("BEGIN IMMEDIATE").await?;
+        match verify_execution(&mut tx, &run.job_id, run.attempt).await {
+            Ok(()) => {}
+            Err(ManjuError::Conflict(_)) => return Ok(()),
+            Err(err) => return Err(err),
+        }
+        let now = now_utc_iso();
+        let affected = sqlx::query(
+            "UPDATE job_steps SET status = 'unknown_outcome', last_error = ?, updated_at = ?
+             WHERE job_id = ? AND status = 'running'",
+        )
+        .bind("执行异常，AI 请求结果未知，请确认重试或跳过")
+        .bind(&now)
+        .bind(&run.job_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        let (status, message) = if affected > 0 {
+            (
+                "unknown_outcome",
+                "存在结果未知的 AI 请求，待人工确认重试或跳过",
+            )
+        } else {
+            ("failed", "分析执行失败")
+        };
+        sqlx::query(
+            "UPDATE jobs SET status = ?, current_step = ?, last_error = ?,
+                 lease_until = NULL, control_request = NULL, updated_at = ? WHERE id = ? AND attempt = ?",
+        )
+        .bind(status).bind(message).bind(err.to_string()).bind(&now)
+        .bind(&run.job_id).bind(run.attempt).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn execute_analysis_steps(&self, run: &AnalysisExecution) -> ManjuResult<()> {
         let semaphore = self
             .job_controls()
-            .semaphore_for_model(&profile.id, profile.max_concurrency as usize)
+            .semaphore_for_model(&run.profile.id, run.profile.max_concurrency as usize)
             .await;
+        let steps = analysis_steps(&mut *run.pool.acquire().await?, &run.job_id).await?;
+        let total = steps.len().max(1);
+        let mut completed = 0;
+        let mut last_error = None;
 
-        let steps = sqlx::query(
-            "SELECT id, step_no, target_ref, status FROM job_steps WHERE job_id = ? ORDER BY step_no ASC",
-        )
-        .bind(job_id)
-        .fetch_all(&pool)
-        .await?;
-
-        let total_steps = steps.len().max(1);
-        let mut completed_count = 0_usize;
-        let mut failed_count = 0_usize;
-
-        for row in steps {
-            let step_id: String = row.try_get("id")?;
-            let status: String = row.try_get("status")?;
-            let target_ref: String = row
-                .try_get::<Option<String>, _>("target_ref")?
-                .unwrap_or_default();
-
-            if status == "completed" || status == "skipped" {
-                completed_count += 1;
+        for step in &steps {
+            if step.is_finished() {
+                completed += 1;
                 continue;
             }
-            if status == "unknown_outcome" {
-                // Never silently resend an uncertain request!
-                let ts_u = now_utc_iso();
-                sqlx::query(
-                    "UPDATE jobs SET status = 'unknown_outcome', lease_until = NULL, current_step = '存在结果未知步骤，请先人工确认重试或跳过', updated_at = ? WHERE id = ?",
-                )
-                .bind(&ts_u)
-                .bind(job_id)
-                .execute(&pool)
-                .await?;
-                self.job_controls().cleanup_job(job_id).await;
-                return self.get_job_summary(project_id, job_id).await;
-            }
-
-            if cancel.is_cancelled() {
-                let ts = now_utc_iso();
-                sqlx::query(
-                    "UPDATE jobs SET status = 'cancelled', lease_until = NULL, current_step = '已取消', updated_at = ? WHERE id = ?",
-                )
-                .bind(&ts)
-                .bind(job_id)
-                .execute(&pool)
-                .await?;
-                self.job_controls().cleanup_job(job_id).await;
-                return self.get_job_summary(project_id, job_id).await;
-            }
-
-            if self.job_controls().is_paused(job_id).await {
-                let ts = now_utc_iso();
-                let prog = completed_count as f64 / total_steps as f64;
-                sqlx::query(
-                    "UPDATE jobs SET status = 'paused', progress = ?, lease_until = NULL, current_step = '已暂停', updated_at = ? WHERE id = ?",
-                )
-                .bind(prog)
-                .bind(&ts)
-                .bind(job_id)
-                .execute(&pool)
-                .await?;
-                self.job_controls().cleanup_job(job_id).await;
-                return self.get_job_summary(project_id, job_id).await;
-            }
-
-            let mut parts = target_ref.splitn(3, '|');
-            let chapter_id = parts.next().unwrap_or_default().to_string();
-            let chapter_num: i64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
-            let chapter_title = parts.next().unwrap_or("未命名章节").to_string();
-
-            let ts = now_utc_iso();
-            let hb_lease = (Utc::now() + ChronoDuration::minutes(10))
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            sqlx::query("UPDATE job_steps SET status = 'running', attempt = attempt + 1, updated_at = ? WHERE id = ?")
-                .bind(&ts)
-                .bind(&step_id)
-                .execute(&pool)
-                .await?;
-            sqlx::query(
-                "UPDATE jobs SET current_step = ?, heartbeat_at = ?, lease_until = ?, updated_at = ? WHERE id = ?",
-            )
-            .bind(format!("正在分析第 {chapter_num} 章：{chapter_title}"))
-            .bind(&ts)
-            .bind(&hb_lease)
-            .bind(&ts)
-            .bind(job_id)
-            .execute(&pool)
-            .await?;
-
-            let _permit = semaphore
-                .acquire()
-                .await
-                .map_err(|e| ManjuError::Internal(format!("并发信号量获取失败: {e}")))?;
-
-            let step_res = self
-                .analyze_single_chapter(
-                    &pool,
-                    Path::new(&project.root_path),
-                    project_id,
-                    job_id,
-                    &chapter_id,
-                    chapter_num,
-                    &chapter_title,
-                    &profile,
-                    &provider,
-                    cancel.clone(),
-                )
-                .await;
-
-            match step_res {
-                Ok(_) => {
-                    completed_count += 1;
-                    let ts_done = now_utc_iso();
-                    let prog = completed_count as f64 / total_steps as f64;
-                    sqlx::query(
-                        "UPDATE job_steps SET status = 'completed', last_error = NULL, updated_at = ? WHERE id = ?",
-                    )
-                    .bind(&ts_done)
-                    .bind(&step_id)
-                    .execute(&pool)
-                    .await?;
-                    sqlx::query("UPDATE jobs SET progress = ?, updated_at = ? WHERE id = ?")
-                        .bind(prog)
-                        .bind(&ts_done)
-                        .bind(job_id)
-                        .execute(&pool)
-                        .await?;
+            let permit = loop {
+                match tokio::time::timeout(Duration::from_millis(250), semaphore.acquire()).await {
+                    Ok(result) => {
+                        break Some(result.map_err(|e| ManjuError::Internal(e.to_string()))?);
+                    }
+                    Err(_) => {
+                        let request: Option<String> = sqlx::query_scalar(
+                            "SELECT control_request FROM jobs WHERE id = ? AND attempt = ? AND status = 'running'",
+                        ).bind(&run.job_id).bind(run.attempt).fetch_optional(&run.pool).await?.flatten();
+                        if request.is_some() {
+                            break None;
+                        }
+                    }
                 }
-                Err(ManjuError::Cancelled(_)) => {
-                    let ts_c = now_utc_iso();
-                    sqlx::query(
-                        "UPDATE job_steps SET status = 'cancelled', updated_at = ? WHERE id = ?",
-                    )
-                    .bind(&ts_c)
-                    .bind(&step_id)
-                    .execute(&pool)
+            };
+            let Some(_permit) = permit else { break };
+            let mut tx = run.pool.begin_with("BEGIN IMMEDIATE").await?;
+            verify_execution(&mut tx, &run.job_id, run.attempt).await?;
+            let request: Option<String> =
+                sqlx::query_scalar("SELECT control_request FROM jobs WHERE id = ?")
+                    .bind(&run.job_id)
+                    .fetch_one(&mut *tx)
                     .await?;
-                    sqlx::query(
-                        "UPDATE jobs SET status = 'cancelled', lease_until = NULL, current_step = '已取消', updated_at = ? WHERE id = ?",
-                    )
-                    .bind(&ts_c)
-                    .bind(job_id)
-                    .execute(&pool)
-                    .await?;
-                    self.job_controls().cleanup_job(job_id).await;
-                    return self.get_job_summary(project_id, job_id).await;
+            if request.is_some() {
+                break;
+            }
+            let outstanding: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM job_steps WHERE job_id != ? AND status IN ('running', 'unknown_outcome')
+                 AND substr(target_ref, 1, instr(target_ref, '|') - 1) = ?)",
+            ).bind(&run.job_id).bind(step.chapter_id()).fetch_one(&mut *tx).await?;
+            if outstanding {
+                return Err(ManjuError::Conflict(
+                    "该章节在另一任务中正在执行或结果未知，请先处理对应步骤".to_string(),
+                ));
+            }
+            let chapter_ids = [step.chapter_id().to_string()];
+            let scope = analysis_scope(&mut tx, &run.project.id, Some(&chapter_ids)).await?;
+            let chapter = &scope.chapters[0];
+            if scope.document_id != run.document_id
+                || run.chapters.get(&chapter.id) != Some(&chapter_scope_key(chapter))
+            {
+                return Err(ManjuError::Conflict(
+                    "章节内容或范围已变更，请重新确认分析计划".to_string(),
+                ));
+            }
+            let segments: Vec<(String, String)> = sqlx::query_as(
+                "SELECT id, content FROM source_segments WHERE chapter_id = ? ORDER BY segment_index",
+            )
+            .bind(&chapter.id).fetch_all(&mut *tx).await?;
+            let now = now_utc_iso();
+            let claimed = sqlx::query(
+                "UPDATE job_steps SET status = 'running', attempt = attempt + 1, updated_at = ?
+                 WHERE id = ? AND status IN ('pending', 'failed', 'paused', 'cancelled')",
+            )
+            .bind(&now)
+            .bind(&step.id)
+            .execute(&mut *tx)
+            .await?;
+            if claimed.rows_affected() != 1 {
+                return Err(ManjuError::Conflict(
+                    "该章节步骤已有执行者或需人工处理".to_string(),
+                ));
+            }
+            sqlx::query(
+                "UPDATE jobs SET current_step = ?, updated_at = ? WHERE id = ? AND attempt = ?",
+            )
+            .bind(format!(
+                "正在分析第 {} 章：{}",
+                chapter.chapter_number, chapter.title
+            ))
+            .bind(&now)
+            .bind(&run.job_id)
+            .bind(run.attempt)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+
+            let result = self
+                .analyze_single_chapter(run, step, chapter, segments)
+                .await;
+            match result {
+                Ok(()) => completed += 1,
+                Err(err)
+                    if matches!(
+                        err,
+                        ManjuError::Conflict(_) | ManjuError::Database(_) | ManjuError::Internal(_)
+                    ) =>
+                {
+                    return Err(err);
                 }
                 Err(err) => {
-                    failed_count += 1;
                     let err_msg = err.to_string();
-                    warn!(chapter_id = %chapter_id, error = %err_msg, "Chapter analysis step failed");
-                    let ts_f = now_utc_iso();
-                    sqlx::query(
-                        "UPDATE job_steps SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?",
-                    )
-                    .bind(&err_msg)
-                    .bind(&ts_f)
-                    .bind(&step_id)
-                    .execute(&pool)
-                    .await?;
+                    warn!(chapter_id = %chapter.id, error = %err_msg, "Chapter analysis step failed");
+                    let mut tx = run.pool.begin_with("BEGIN IMMEDIATE").await?;
+                    verify_execution(&mut tx, &run.job_id, run.attempt).await?;
+                    let now = now_utc_iso();
+                    sqlx::query("UPDATE job_steps SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?")
+                        .bind(&err_msg).bind(&now).bind(&step.id).execute(&mut *tx).await?;
                     sqlx::query("UPDATE chapters SET analysis_status = 'failed', updated_at = ? WHERE id = ?")
-                        .bind(&ts_f)
-                        .bind(&chapter_id)
-                        .execute(&pool)
-                        .await?;
-
-                    // Auth or security error aborts whole job immediately (do not blindly retry)
+                        .bind(&now).bind(&chapter.id).execute(&mut *tx).await?;
+                    tx.commit().await?;
+                    last_error = Some(err_msg);
                     if matches!(err, ManjuError::ProviderAuth(_) | ManjuError::Security(_)) {
-                        sqlx::query(
-                            "UPDATE jobs SET status = 'failed', lease_until = NULL, last_error = ?, updated_at = ? WHERE id = ?",
-                        )
-                        .bind(&err_msg)
-                        .bind(&ts_f)
-                        .bind(job_id)
-                        .execute(&pool)
-                        .await?;
-                        self.job_controls().cleanup_job(job_id).await;
-                        return Err(err);
+                        break;
                     }
                 }
             }
+            sqlx::query("UPDATE jobs SET progress = ?, updated_at = ? WHERE id = ? AND attempt = ? AND status = 'running'")
+                .bind(completed as f64 / total as f64).bind(now_utc_iso())
+                .bind(&run.job_id).bind(run.attempt).execute(&run.pool).await?;
         }
 
-        let final_ts = now_utc_iso();
-        let final_status = if failed_count > 0 {
-            "failed"
-        } else {
-            "completed"
-        };
-        let final_step = if failed_count > 0 {
-            format!("完成 {completed_count}/{total_steps} 章，失败 {failed_count} 章")
-        } else {
-            format!("全部 {completed_count} 章分析完成")
-        };
-
-        sqlx::query(
-            "UPDATE jobs SET status = ?, progress = ?, lease_until = NULL, current_step = ?, updated_at = ? WHERE id = ?",
+        let mut tx = run.pool.begin_with("BEGIN IMMEDIATE").await?;
+        verify_execution(&mut tx, &run.job_id, run.attempt).await?;
+        let (request, completed): (Option<String>, i64) = sqlx::query_as(
+            "SELECT control_request, (SELECT COUNT(*) FROM job_steps WHERE job_id = jobs.id
+                 AND status IN ('completed', 'skipped')) FROM jobs WHERE id = ?",
         )
-        .bind(final_status)
-        .bind(completed_count as f64 / total_steps as f64)
-        .bind(&final_step)
-        .bind(&final_ts)
-        .bind(job_id)
-        .execute(&pool)
+        .bind(&run.job_id)
+        .fetch_one(&mut *tx)
         .await?;
-
-        self.job_controls().cleanup_job(job_id).await;
-        self.get_job_summary(project_id, job_id).await
+        let (status, message) = match request.as_deref() {
+            Some("cancel") => ("cancelled", "已取消".to_string()),
+            _ if completed as usize == total => {
+                ("completed", format!("全部 {completed} 章分析完成"))
+            }
+            Some("pause") => ("paused", "已暂停".to_string()),
+            _ => (
+                "failed",
+                format!("完成 {completed}/{total} 章，请检查失败步骤"),
+            ),
+        };
+        sqlx::query(
+            "UPDATE jobs SET status = ?, progress = ?, lease_until = NULL, control_request = NULL,
+                current_step = ?, last_error = ?, updated_at = ? WHERE id = ? AND attempt = ?",
+        )
+        .bind(status)
+        .bind(completed as f64 / total as f64)
+        .bind(message)
+        .bind(last_error)
+        .bind(now_utc_iso())
+        .bind(&run.job_id)
+        .bind(run.attempt)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn pause_job(&self, project_id: &str, job_id: &str) -> ManjuResult<JobSummary> {
-        self.job_controls().request_pause(job_id).await;
         let pool = self.get_project_pool_for_id(project_id).await?;
-        let now = now_utc_iso();
         sqlx::query(
-            "UPDATE jobs SET status = 'paused', lease_until = NULL, current_step = '已请求暂停', updated_at = ?
-             WHERE id = ? AND status IN ('pending', 'running')",
-        )
-        .bind(&now)
-        .bind(job_id)
-        .execute(&pool)
-        .await?;
+            "UPDATE jobs SET status = CASE status WHEN 'pending' THEN 'paused' ELSE status END,
+                control_request = CASE status WHEN 'running' THEN 'pause' END,
+                current_step = CASE status WHEN 'running' THEN '等待当前章节结束后暂停' ELSE '已暂停' END,
+                updated_at = ? WHERE id = ? AND status IN ('pending', 'running') AND control_request IS NULL",
+        ).bind(now_utc_iso()).bind(job_id).execute(&pool).await?;
         self.get_job_summary(project_id, job_id).await
     }
 
     pub async fn cancel_job(&self, project_id: &str, job_id: &str) -> ManjuResult<JobSummary> {
-        self.job_controls().request_cancel(job_id).await;
         let pool = self.get_project_pool_for_id(project_id).await?;
-        let now = now_utc_iso();
         sqlx::query(
-            "UPDATE jobs SET status = 'cancelled', lease_until = NULL, current_step = '已取消', updated_at = ?
-             WHERE id = ? AND status IN ('pending', 'running', 'paused')",
-        )
-        .bind(&now)
-        .bind(job_id)
-        .execute(&pool)
-        .await?;
+            "UPDATE jobs SET status = CASE status WHEN 'running' THEN status ELSE 'cancelled' END,
+                control_request = CASE status WHEN 'running' THEN 'cancel' END,
+                current_step = CASE status WHEN 'running' THEN '等待当前章节结束后取消' ELSE '已取消' END,
+                updated_at = ? WHERE id = ? AND status IN ('pending', 'running', 'paused')",
+        ).bind(now_utc_iso()).bind(job_id).execute(&pool).await?;
         self.get_job_summary(project_id, job_id).await
     }
 
@@ -634,22 +920,28 @@ impl ManjuCore {
         job_id: &str,
     ) -> ManjuResult<JobSummary> {
         let pool = self.get_project_pool_for_id(project_id).await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         let now = now_utc_iso();
+        let res = sqlx::query(
+            "UPDATE jobs SET status = 'pending', last_error = NULL, updated_at = ?
+             WHERE id = ? AND status IN ('failed', 'cancelled') AND NOT EXISTS (
+                 SELECT 1 FROM job_steps WHERE job_id = jobs.id AND status IN ('running', 'unknown_outcome')
+             )",
+        ).bind(&now).bind(job_id).execute(&mut *tx).await?;
+        if res.rows_affected() != 1 {
+            return Err(ManjuError::Conflict(
+                "任务当前无法重试，请先处理结果未知的步骤".to_string(),
+            ));
+        }
         sqlx::query(
             "UPDATE job_steps SET status = 'pending', last_error = NULL, updated_at = ?
-             WHERE job_id = ? AND status IN ('failed', 'cancelled', 'unknown_outcome')",
+             WHERE job_id = ? AND status IN ('failed', 'cancelled')",
         )
         .bind(&now)
         .bind(job_id)
-        .execute(&pool)
+        .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "UPDATE jobs SET status = 'pending', last_error = NULL, updated_at = ? WHERE id = ?",
-        )
-        .bind(&now)
-        .bind(job_id)
-        .execute(&pool)
-        .await?;
+        tx.commit().await?;
         self.get_job_summary(project_id, job_id).await
     }
 
@@ -712,6 +1004,7 @@ impl ManjuCore {
     pub async fn run_cross_chapter_merge(&self, project_id: &str) -> ManjuResult<usize> {
         let pool = self.get_project_pool_for_id(project_id).await?;
         let mut merged_count = 0_usize;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
         // Find characters whose name matches an alias of another (earlier/approved) character,
         // while avoiding false merges of distinct homonyms (same name, conflicting non-empty identities).
@@ -721,7 +1014,7 @@ impl ManjuCore {
              CASE WHEN approval_status IN ('approved','modified') THEN 0 ELSE 1 END, created_at ASC",
         )
         .bind(project_id)
-        .fetch_all(&pool)
+        .fetch_all(&mut *tx)
         .await?
         .into_iter()
         .map(|r| {
@@ -736,7 +1029,7 @@ impl ManjuCore {
 
         let aliases: Vec<(String, String)> =
             sqlx::query("SELECT character_id, alias FROM character_aliases")
-                .fetch_all(&pool)
+                .fetch_all(&mut *tx)
                 .await?
                 .into_iter()
                 .map(|r| Ok((r.try_get("character_id")?, r.try_get("alias")?)))
@@ -745,23 +1038,31 @@ impl ManjuCore {
         let mut identity_by_id: HashMap<String, String> = HashMap::new();
         let mut canonical_by_name: HashMap<String, String> = HashMap::new();
         let mut canonical_by_alias: HashMap<String, String> = HashMap::new();
-        for (cid, name, identity, _) in &chars {
+        for (cid, name, identity, status) in &chars {
+            if status == "conflict" {
+                continue;
+            }
             identity_by_id.insert(cid.clone(), identity.trim().to_string());
             canonical_by_name
                 .entry(name.trim().to_string())
                 .or_insert_with(|| cid.clone());
         }
         for (cid, alias) in &aliases {
+            if !identity_by_id.contains_key(cid) {
+                continue;
+            }
             canonical_by_alias
                 .entry(alias.trim().to_string())
                 .or_insert_with(|| cid.clone());
         }
 
-        let mut tx = pool.begin().await?;
         let mut deleted_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (cid, name, identity, status) in &chars {
             // Never auto-merge/delete an approved character or an already deleted character
-            if ApprovalStatus::parse(status).is_protected() || deleted_ids.contains(cid) {
+            if ApprovalStatus::parse(status).is_protected()
+                || status == "conflict"
+                || deleted_ids.contains(cid)
+            {
                 continue;
             }
             let trimmed_name = name.trim();
@@ -783,6 +1084,36 @@ impl ManjuCore {
                 });
 
             if let Some(target_id) = target_opt {
+                let protected: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM character_relationships
+                        WHERE (source_character_id = ?1 OR target_character_id = ?1)
+                          AND approval_status IN ('approved', 'modified')
+                        UNION ALL
+                        SELECT 1 FROM factions WHERE leader_character_id = ?1 AND approval_status IN ('approved', 'modified')
+                        UNION ALL
+                        SELECT 1 FROM props WHERE owner_character_id = ?1 AND approval_status IN ('approved', 'modified')
+                    )",
+                )
+                .bind(cid)
+                .fetch_one(&mut *tx)
+                .await?;
+                if protected {
+                    if status != "conflict" {
+                        let now = now_utc_iso();
+                        sqlx::query("UPDATE characters SET approval_status = 'conflict', updated_at = ? WHERE id = ?")
+                            .bind(&now).bind(cid).execute(&mut *tx).await?;
+                        record_entity_revision(
+                            &mut tx, project_id, "character", cid, "conflict",
+                            "人物归并涉及已确认或已修改的关系、势力或道具，需人工处理",
+                            &json!({ "mergeTargetId": target_id, "name": name, "identity": identity }),
+                            &now,
+                        )
+                        .await?;
+                    }
+                    deleted_ids.insert(cid.clone());
+                    continue;
+                }
                 // Redirect relationships (remove self-loops that would result from merge)
                 sqlx::query(
                     "DELETE FROM character_relationships
@@ -849,32 +1180,31 @@ impl ManjuCore {
     pub async fn run_book_synthesis(&self, project_id: &str) -> ManjuResult<BookAnalysisDto> {
         let project = self.get_project(project_id).await?;
         let pool = self.get_project_pool_for_id(project_id).await?;
-        let (profile, provider) = self
-            .resolve_provider_for_task(AiTaskType::WorldbuildingAnalysis)
-            .await?;
-
-        let summary_rows = sqlx::query(
-            "SELECT c.chapter_number, c.title, cs.summary
-             FROM chapter_summaries cs
-             JOIN chapters c ON c.id = cs.chapter_id
-             ORDER BY c.chapter_number ASC, cs.analysis_version DESC",
+        let document_id: String = sqlx::query_scalar(
+            "SELECT id FROM source_documents WHERE project_id = ? ORDER BY doc_version DESC LIMIT 1",
         )
+        .bind(project_id)
+        .fetch_optional(&pool)
+        .await?
+        .ok_or_else(|| ManjuError::Validation("请先导入小说并完成逐章分析".to_string()))?;
+        let summary_rows = sqlx::query(
+            "SELECT c.id, c.chapter_number, c.title, cs.summary
+             FROM chapters c JOIN chapter_summaries cs ON cs.chapter_id = c.id
+             WHERE c.document_id = ? AND c.is_ignored = 0
+               AND cs.analysis_version = (SELECT MAX(s.analysis_version) FROM chapter_summaries s WHERE s.chapter_id = c.id)
+             ORDER BY c.chapter_number ASC",
+        )
+        .bind(&document_id)
         .fetch_all(&pool)
         .await?;
-
         if summary_rows.is_empty() {
             return Err(ManjuError::Validation(
-                "尚未完成任何章节分析，请先执行逐章分析后再生成全书总览".to_string(),
+                "当前原著版本暂无章节摘要，请先完成逐章分析".to_string(),
             ));
         }
-
-        let mut seen_ch = std::collections::HashSet::new();
         let mut summaries_digest = String::new();
         for r in summary_rows {
             let num: i64 = r.try_get("chapter_number")?;
-            if !seen_ch.insert(num) {
-                continue;
-            }
             let title: String = r.try_get("title")?;
             let sum: String = r.try_get("summary")?;
             summaries_digest.push_str(&format!("第{num}章《{title}》：{sum}\n"));
@@ -884,15 +1214,29 @@ impl ManjuCore {
         }
 
         let char_names: Vec<String> = sqlx::query_scalar(
-            "SELECT name || '：' || COALESCE(identity, '') || ' ' || description FROM characters LIMIT 60",
+            "SELECT name || '：' || COALESCE(identity, '') || ' ' || description FROM characters
+             WHERE approval_status IN ('approved', 'modified') OR EXISTS (
+                 SELECT 1 FROM chapters c WHERE c.document_id = ? AND c.is_ignored = 0 AND c.id = characters.last_chapter_id
+             ) LIMIT 60",
         )
+        .bind(&document_id)
         .fetch_all(&pool)
         .await?;
-        let world_items: Vec<String> =
-            sqlx::query_scalar("SELECT title || '：' || description FROM world_rules LIMIT 40")
-                .fetch_all(&pool)
-                .await?;
+        let world_items: Vec<String> = sqlx::query_scalar(
+            "SELECT title || '：' || description FROM world_rules
+             WHERE approval_status IN ('approved', 'modified') OR EXISTS (
+                 SELECT 1 FROM evidence_links e JOIN chapters c ON c.id = e.chapter_id
+                 WHERE e.target_type = 'world_rule' AND e.target_id = world_rules.id
+                   AND c.document_id = ? AND c.is_ignored = 0
+             ) LIMIT 40",
+        )
+        .bind(&document_id)
+        .fetch_all(&pool)
+        .await?;
 
+        let (profile, provider) = self
+            .resolve_provider_for_task(AiTaskType::WorldbuildingAnalysis)
+            .await?;
         let messages = build_book_synthesis_messages(
             &summaries_digest,
             &char_names.join("\n"),
@@ -914,13 +1258,6 @@ impl ManjuCore {
 
         let id = Uuid::new_v4().to_string();
         let now = now_utc_iso();
-        let next_ver: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(analysis_version), 0) + 1 FROM book_analyses WHERE project_id = ?",
-        )
-        .bind(project_id)
-        .fetch_one(&pool)
-        .await?;
-
         let synopsis = json_str(&parsed, "synopsis");
         let core_theme = json_str(&parsed, "core_theme");
         let main_storyline = json_str(&parsed, "main_storyline");
@@ -942,14 +1279,21 @@ impl ManjuCore {
             .cloned()
             .unwrap_or_else(|| json!([]));
 
-        let mut tx = pool.begin().await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let next_ver: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(analysis_version), 0) + 1 FROM book_analyses WHERE project_id = ?",
+        )
+        .bind(project_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
         sqlx::query(
             "INSERT INTO book_analyses (
                 id, project_id, synopsis, core_theme, main_storyline, subplots_json,
                 character_arcs_json, world_overview, faction_dynamics, turning_points_json,
                 climax_analysis, ending_analysis, foreshadowing_overview_json, model_id,
-                analysis_version, approval_status, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+                analysis_version, approval_status, created_at, updated_at, document_id
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
         )
         .bind(&id)
         .bind(project_id)
@@ -968,6 +1312,7 @@ impl ManjuCore {
         .bind(next_ver)
         .bind(&now)
         .bind(&now)
+        .bind(&document_id)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -1017,7 +1362,7 @@ impl ManjuCore {
                     climax_analysis, ending_analysis, foreshadowing_overview_json, model_id,
                     analysis_version, approval_status, updated_at
              FROM book_analyses
-             WHERE project_id = ?
+             WHERE project_id = ? AND document_id = (SELECT id FROM source_documents ORDER BY doc_version DESC LIMIT 1)
              ORDER BY analysis_version DESC
              LIMIT 1",
         )
@@ -1103,7 +1448,7 @@ impl ManjuCore {
         let foreshadowing_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM foreshadowing")
             .fetch_one(&pool)
             .await?;
-        let book_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM book_analyses")
+        let book_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM book_analyses WHERE document_id = (SELECT id FROM source_documents ORDER BY doc_version DESC LIMIT 1)")
             .fetch_one(&pool)
             .await?;
         let recent_jobs = self.list_project_jobs(project_id).await?;
@@ -1226,33 +1571,28 @@ impl ManjuCore {
         Ok(list)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn analyze_single_chapter(
         &self,
-        pool: &SqlitePool,
-        project_root: &Path,
-        project_id: &str,
-        job_id: &str,
-        chapter_id: &str,
-        chapter_number: i64,
-        chapter_title: &str,
-        profile: &crate::providers::ModelProfileDetail,
-        provider: &Arc<dyn AiProvider>,
-        cancel: CancellationToken,
+        run: &AnalysisExecution,
+        step: &AnalysisStep,
+        chapter: &AnalysisChapter,
+        segments: Vec<(String, String)>,
     ) -> ManjuResult<()> {
-        let seg_rows = sqlx::query(
-            "SELECT id, content FROM source_segments WHERE chapter_id = ? ORDER BY segment_index ASC",
-        )
-        .bind(chapter_id)
-        .fetch_all(pool)
-        .await?;
-
-        let segments: Vec<(String, String)> = seg_rows
-            .into_iter()
-            .map(|r| Ok((r.try_get("id")?, r.try_get("content")?)))
-            .collect::<Result<Vec<_>, sqlx::Error>>()?;
+        let pool = &run.pool;
+        let project_root = Path::new(&run.project.root_path);
+        let project_id = run.project.id.as_str();
+        let job_id = &run.job_id;
+        let chapter_id = chapter.id.as_str();
+        let chapter_number = chapter.chapter_number;
+        let chapter_title = &chapter.title;
+        let profile = &run.profile;
+        let provider = &run.provider;
 
         if segments.is_empty() {
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+            verify_execution(&mut tx, job_id, run.attempt).await?;
+            complete_analysis_step(&mut tx, &step.id, &now_utc_iso()).await?;
+            tx.commit().await?;
             return Ok(());
         }
 
@@ -1272,20 +1612,11 @@ impl ManjuCore {
         let mut all_foreshadowing = Vec::new();
 
         for (idx, chunk_text) in chunks.iter().enumerate() {
-            // Refresh job heartbeat & lease per chunk so long chapters on local models never expire
-            let hb_ts = now_utc_iso();
-            let hb_lease = (Utc::now() + ChronoDuration::minutes(10))
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            let _ = sqlx::query(
-                "UPDATE jobs SET heartbeat_at = ?, lease_until = ?, updated_at = ? WHERE id = ?",
-            )
-            .bind(&hb_ts)
-            .bind(&hb_lease)
-            .bind(&hb_ts)
-            .bind(job_id)
-            .execute(pool)
-            .await;
-
+            verify_execution(&mut *pool.acquire().await?, job_id, run.attempt).await?;
+            crate::security::enforce_privacy_policy(
+                self.get_privacy_mode().await?,
+                &profile.base_url,
+            )?;
             let messages = build_chapter_analysis_messages(
                 chapter_number,
                 chapter_title,
@@ -1300,7 +1631,7 @@ impl ManjuCore {
                 schema.clone(),
                 profile.temperature as f32,
                 profile.max_output_tokens as u32,
-                cancel.clone(),
+                CancellationToken::new(),
             )
             .await?;
 
@@ -1334,15 +1665,16 @@ impl ManjuCore {
 
         // Persist chapter summary + Story Bible candidates + verified evidence in a short atomic transaction
         let now = now_utc_iso();
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        verify_execution(&mut tx, job_id, run.attempt).await?;
         let next_ver: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(analysis_version), 0) + 1 FROM chapter_summaries WHERE chapter_id = ?",
         )
         .bind(chapter_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
 
         let fallback_seg_id = segments[0].0.clone();
-        let mut tx = pool.begin().await?;
 
         sqlx::query(
             "INSERT INTO chapter_summaries (
@@ -2056,9 +2388,20 @@ impl ManjuCore {
         .execute(&mut *tx)
         .await?;
 
+        complete_analysis_step(&mut tx, &step.id, &now).await?;
         tx.commit().await?;
         Ok(())
     }
+}
+
+async fn complete_analysis_step(
+    conn: &mut sqlx::SqliteConnection,
+    step_id: &str,
+    now: &str,
+) -> ManjuResult<()> {
+    sqlx::query("UPDATE job_steps SET status = 'completed', last_error = NULL, updated_at = ? WHERE id = ? AND status = 'running'")
+        .bind(now).bind(step_id).execute(conn).await?;
+    Ok(())
 }
 
 async fn invoke_with_json_repair(

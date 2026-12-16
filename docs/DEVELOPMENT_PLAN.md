@@ -41,6 +41,7 @@
 
 ## 阶段变更日志
 
+- **2026-12-16（1.0.2 审查修订）** 备份移至独立目录，创建和恢复使用同一组解压上限。跨章归并保留已确认关系和原著证据。逐章分析在章节结束后释放执行权，远程发送前确认模型与章节范围。总览和改编引用当前原著版本，导入提交会核对归档文件与预览的哈希。剧本保存后按返回版本定稿，完整质量审核按实际版本更新待校验状态。Windows 上通过 Rust 格式检查、Clippy 与 39 项 Rust 测试、TypeScript 类型检查、5 项 Vitest 测试和生产构建。10 项 Playwright 模拟 IPC 用例在本机 Chrome 通过。
 - **2026-12-16（Stage 8 / V1.0 正式发布）**：升级版本至 `1.0.0`；新增首次启动向导（`FirstRunWizardModal`）与软件设置诊断页（`SettingsPage`）；完成离线无模型全链路与 Ollama 断连容错稳定性测试；编写 `docs/USER_MANUAL.md`、`CHANGELOG.md`、`docs/KNOWN_ISSUES.md`；在 Windows x64 环境构建并验证 NSIS 安装程序（`Manju Studio_1.0.0_x64-setup.exe`），全部 17 项 Rust 集成测试与前端质量门槛检查均通过。
 - **2026-12-16（Stage 7 / V0.7）**：完成 12 维 AI 质量审核引擎（`crates/manju-core/src/review/`）、多格式导出（TXT/Markdown/中文 `Microsoft YaHei` 排版 DOCX/JSON）与基于 SQLite `VACUUM INTO` 的 WAL 一致性项目备份包（严格不含密钥/app.db）及 SHA-256 校验恢复；新增质量审核页与导出备份中心页；通过全部 16 项 Rust 集成测试与前端质量门槛检查。
 - **2026-12-16（Stage 6 / V0.6）**：完成 `crates/manju-core/src/script/`（防剧透 Context Builder、精细时长估算、全集与单场景重生成多版本控制、连续性快照生成与前集修改触发后续集 `needs_revalidation`）及多版本分集剧本编辑器（撤销/恢复、版本对比、场景编辑与重排）；通过连续 5 集剧本衔接、防剧透与版本防覆盖自动化测试及全量质量门槛检查。

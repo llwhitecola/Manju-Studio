@@ -1,5 +1,5 @@
 use manju_core::{
-    AiRunRawOutputDto, AnalysisDashboardDto, AppErrorDto, BookAnalysisDto,
+    AiRunRawOutputDto, AnalysisDashboardDto, AnalysisDispatchPlan, AppErrorDto, BookAnalysisDto,
     ChapterAnalysisDetailDto, JobStepDto, JobSummary,
 };
 use tauri::{AppHandle, Emitter, State};
@@ -20,28 +20,50 @@ pub async fn analysis_dashboard_get(
 }
 
 #[tauri::command]
+pub async fn analysis_dispatch_preview(
+    state: State<'_, AppState>,
+    project_id: String,
+    chapter_ids: Option<Vec<String>>,
+    job_id: Option<String>,
+) -> Result<AnalysisDispatchPlan, AppErrorDto> {
+    state
+        .core
+        .preview_analysis_dispatch(&project_id, chapter_ids, job_id.as_deref())
+        .await
+        .map_err(|e| e.to_dto())
+}
+
+#[tauri::command]
 pub async fn analysis_start(
     app: AppHandle,
     state: State<'_, AppState>,
     project_id: String,
     chapter_ids: Option<Vec<String>>,
     force_rerun: Option<bool>,
+    confirmation_key: Option<String>,
 ) -> Result<JobSummary, AppErrorDto> {
     let job = state
         .core
-        .enqueue_novel_analysis_job(&project_id, chapter_ids, force_rerun.unwrap_or(false))
+        .enqueue_confirmed_analysis_job(
+            &project_id,
+            chapter_ids,
+            force_rerun.unwrap_or(false),
+            confirmation_key.as_deref(),
+        )
         .await
         .map_err(|e| e.to_dto())?;
-
-    let core = state.core.clone();
-    let pid = project_id.clone();
-    let jid = job.id.clone();
-    tauri::async_runtime::spawn(async move {
-        let _ = core.run_analysis_job(&pid, &jid).await;
-        let _ = app.emit("job:status_changed", &jid);
-    });
-
-    Ok(job)
+    if job.status != "pending" || job.progress > 0.0 {
+        return Ok(job);
+    }
+    launch_job(
+        app,
+        &state,
+        &project_id,
+        &job.id,
+        false,
+        confirmation_key.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -50,21 +72,51 @@ pub async fn job_resume(
     state: State<'_, AppState>,
     project_id: String,
     job_id: String,
+    confirmation_key: Option<String>,
 ) -> Result<JobSummary, AppErrorDto> {
-    let job = state
+    launch_job(
+        app,
+        &state,
+        &project_id,
+        &job_id,
+        false,
+        confirmation_key.as_deref(),
+    )
+    .await
+}
+
+async fn launch_job(
+    app: AppHandle,
+    state: &AppState,
+    project_id: &str,
+    job_id: &str,
+    retry: bool,
+    confirmation_key: Option<&str>,
+) -> Result<JobSummary, AppErrorDto> {
+    let mut job = state
         .core
-        .get_job_summary(&project_id, &job_id)
+        .get_job_summary(project_id, job_id)
         .await
         .map_err(|e| e.to_dto())?;
-
+    let execution = state
+        .core
+        .start_analysis_execution(project_id, job_id, retry, confirmation_key)
+        .await
+        .map_err(|e| e.to_dto())?;
     let core = state.core.clone();
-    let pid = project_id.clone();
-    let jid = job_id.clone();
+    let jid = job_id.to_string();
+    let pid = project_id.to_string();
+    let _ = app.emit("job:status_changed", &jid);
     tauri::async_runtime::spawn(async move {
-        let _ = core.run_analysis_job(&pid, &jid).await;
+        if let Err(err) = core.execute_analysis_job(execution).await {
+            tracing::warn!(job_id = %jid, error = %err, "Analysis execution failed");
+            let _ = app.emit("job:execution_error", (&pid, err.to_dto()));
+        }
         let _ = app.emit("job:status_changed", &jid);
     });
-
+    job.status = "running".to_string();
+    job.current_step = Some("等待执行章节".to_string());
+    job.last_error = None;
     Ok(job)
 }
 
@@ -124,22 +176,17 @@ pub async fn job_retry(
     state: State<'_, AppState>,
     project_id: String,
     job_id: String,
+    confirmation_key: Option<String>,
 ) -> Result<JobSummary, AppErrorDto> {
-    let job = state
-        .core
-        .reset_failed_steps_for_retry(&project_id, &job_id)
-        .await
-        .map_err(|e| e.to_dto())?;
-
-    let core = state.core.clone();
-    let pid = project_id.clone();
-    let jid = job_id.clone();
-    tauri::async_runtime::spawn(async move {
-        let _ = core.run_analysis_job(&pid, &jid).await;
-        let _ = app.emit("job:status_changed", &jid);
-    });
-
-    Ok(job)
+    launch_job(
+        app,
+        &state,
+        &project_id,
+        &job_id,
+        true,
+        confirmation_key.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]

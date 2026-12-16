@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sqlx::{Connection, sqlite::SqliteConnectOptions};
 use tracing::info;
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
@@ -13,12 +14,93 @@ use zip::{ZipArchive, ZipWriter};
 
 use crate::domain::{PROJECT_SUBDIRS, ProjectDetail};
 use crate::error::{ManjuError, ManjuResult};
-use crate::import::zip_guard::{read_zip_entry_bytes, validate_zip_archive};
+use crate::import::zip_guard::MAX_ZIP_ENTRIES;
 use crate::repository::db::open_and_migrate_project_db;
 use crate::security::{
     is_symlink_or_reparse_point, validate_safe_input_path, validate_safe_output_path,
 };
 use crate::service::ManjuCore;
+
+const MAX_BACKUP_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_BACKUP_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+
+fn backup_entry_limit(name: &str) -> ManjuResult<u64> {
+    match name {
+        "manifest.json" => Ok(MAX_MANIFEST_BYTES),
+        "project.db" => Ok(MAX_BACKUP_ENTRY_BYTES),
+        _ if name.strip_prefix("source/").is_some_and(|file| {
+            !file.is_empty()
+                && file != "."
+                && file != ".."
+                && !file.contains(['/', '\\', ':'])
+                && !file.ends_with(['.', ' '])
+        }) =>
+        {
+            Ok(MAX_BACKUP_ENTRY_BYTES)
+        }
+        _ => Err(ManjuError::Security(format!("备份包含非法路径：{name}"))),
+    }
+}
+
+#[derive(Default)]
+struct BackupBudget {
+    entries: usize,
+    bytes: u64,
+}
+
+impl BackupBudget {
+    fn entry_limit(&mut self, name: &str) -> ManjuResult<u64> {
+        self.entries += 1;
+        if self.entries > MAX_ZIP_ENTRIES {
+            return Err(ManjuError::Validation(format!(
+                "备份最多包含 {MAX_ZIP_ENTRIES} 个文件"
+            )));
+        }
+        Ok(backup_entry_limit(name)?.min(MAX_BACKUP_TOTAL_BYTES - self.bytes))
+    }
+
+    fn transfer(
+        &mut self,
+        name: &str,
+        declared_size: u64,
+        reader: impl Read,
+        mut output: impl Write,
+    ) -> ManjuResult<String> {
+        let limit = self.entry_limit(name)?;
+        let too_large = || {
+            ManjuError::Validation(format!(
+                "备份文件 {name} 超过剩余大小上限（{limit} 字节，单文件最多 256 MiB，合计最多 1 GiB）"
+            ))
+        };
+        if declared_size > limit {
+            return Err(too_large());
+        }
+        let mut reader = reader.take(limit + 1);
+        let mut hash = Sha256::new();
+        let mut buffer = [0; 64 * 1024];
+        let mut size = 0;
+        loop {
+            let count = reader.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            size += count as u64;
+            if size > limit {
+                return Err(too_large());
+            }
+            hash.update(&buffer[..count]);
+            output.write_all(&buffer[..count])?;
+        }
+        if size != declared_size {
+            return Err(ManjuError::Import(format!(
+                "备份文件 {name} 的实际大小与记录不符"
+            )));
+        }
+        self.bytes += size;
+        Ok(hex::encode(hash.finalize()))
+    }
+}
 
 /// RAII cleanup guard so temporary snapshot/restore directories never leak on error.
 struct DirCleanupGuard {
@@ -71,13 +153,15 @@ impl ManjuCore {
         project_id: &str,
         output_path: Option<String>,
     ) -> ManjuResult<BackupResultDto> {
+        let _file_operation = self.backup_file_operations.lock().await;
         let detail = self.get_project(project_id).await?;
         let pool = self.get_project_pool_for_id(project_id).await?;
 
         let now = Utc::now();
         let stamp = now.format("%Y%m%d_%H%M%S").to_string();
-        let default_backups_dir = Path::new(&detail.root_path).join("backups");
-        let default_zip = default_backups_dir.join(format!("backup_{stamp}.zip"));
+        let default_backups_dir = self.project_backup_directory(project_id)?;
+        let default_zip =
+            default_backups_dir.join(format!("backup_{stamp}_{}.zip", Uuid::new_v4()));
         let zip_path = match output_path
             .as_deref()
             .map(str::trim)
@@ -98,12 +182,23 @@ impl ManjuCore {
             .join("cache")
             .join(format!("snap_{}", Uuid::new_v4()));
         std::fs::create_dir_all(&temp_snapshot_dir)?;
-        let _snap_guard = DirCleanupGuard::new(temp_snapshot_dir.clone());
         let snapshot_db = temp_snapshot_dir.join("project.db");
+        let snap_guard = DirCleanupGuard::new(temp_snapshot_dir);
         let escaped_path = snapshot_db.to_string_lossy().replace('\'', "''");
         let vacuum_sql = format!("VACUUM INTO '{escaped_path}'");
 
         sqlx::query(&vacuum_sql).execute(&pool).await?;
+        let mut snapshot = sqlx::SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(&snapshot_db)
+                .read_only(true),
+        )
+        .await?;
+        let sources: Vec<String> =
+            sqlx::query_scalar("SELECT DISTINCT stored_rel_path FROM source_documents")
+                .fetch_all(&mut snapshot)
+                .await?;
+        snapshot.close().await?;
 
         // 2. Zip snapshot DB + source/ files + manifest.json (strictly NO secrets!)
         let project_root = PathBuf::from(&detail.root_path);
@@ -115,41 +210,47 @@ impl ManjuCore {
 
         let (bytes_written, file_count) =
             tokio::task::spawn_blocking(move || -> ManjuResult<(u64, usize)> {
-                let file = File::create(&zip_path_clone)?;
-                let mut zip = ZipWriter::new(file);
+                let _snap_guard = snap_guard;
+                let parent = zip_path_clone
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+                let mut zip = ZipWriter::new(temp.as_file_mut());
                 let opts = SimpleFileOptions::default()
                     .compression_method(zip::CompressionMethod::Deflated);
 
                 let mut checksums = HashMap::new();
-                let mut count = 0_usize;
+                let mut budget = BackupBudget::default();
+                let mut add_file = |name: &str, path: &Path| -> ManjuResult<()> {
+                    let file = File::open(path)?;
+                    let size = file.metadata()?.len();
+                    zip.start_file(name, opts)
+                        .map_err(|e| ManjuError::Io(e.to_string()))?;
+                    let hash = budget.transfer(name, size, file, &mut zip)?;
+                    checksums.insert(name.to_string(), hash);
+                    Ok(())
+                };
 
-                // Add consistent project.db
-                let db_bytes = std::fs::read(&snapshot_db)?;
-                checksums.insert("project.db".to_string(), sha256_bytes(&db_bytes));
-                zip.start_file("project.db", opts)
-                    .map_err(|e| ManjuError::Io(e.to_string()))?;
-                zip.write_all(&db_bytes)?;
-                count += 1;
-
-                // Add source/ files (skip symlinks / NTFS reparse points)
+                add_file("project.db", &snapshot_db)?;
                 let source_dir = project_root.join("source");
-                if source_dir.is_dir() && !is_symlink_or_reparse_point(&source_dir) {
-                    for entry in std::fs::read_dir(&source_dir)? {
-                        let entry = entry?;
-                        let p = entry.path();
-                        if !is_symlink_or_reparse_point(&p)
-                            && p.is_file()
-                            && let Some(fname) = p.file_name().and_then(|s| s.to_str())
-                        {
-                            let rel = format!("source/{fname}");
-                            let data = std::fs::read(&p)?;
-                            checksums.insert(rel.clone(), sha256_bytes(&data));
-                            zip.start_file(&rel, opts)
-                                .map_err(|e| ManjuError::Io(e.to_string()))?;
-                            zip.write_all(&data)?;
-                            count += 1;
-                        }
+                if !sources.is_empty() && is_symlink_or_reparse_point(&source_dir) {
+                    return Err(ManjuError::Security(
+                        "原著归档目录是符号链接或重新解析点".to_string(),
+                    ));
+                }
+                for name in sources {
+                    if !name.starts_with("source/") {
+                        return Err(ManjuError::Security(
+                            "原著归档路径不在 source 目录".to_string(),
+                        ));
                     }
+                    backup_entry_limit(&name)?;
+                    let path = project_root.join(&name);
+                    if is_symlink_or_reparse_point(&path) || !path.is_file() {
+                        return Err(ManjuError::Import(format!("无法读取归档原著：{name}")));
+                    }
+                    add_file(&name, &path)?;
                 }
 
                 let manifest = BackupManifest {
@@ -164,17 +265,20 @@ impl ManjuCore {
                     .map_err(|e| ManjuError::Internal(e.to_string()))?;
                 zip.start_file("manifest.json", opts)
                     .map_err(|e| ManjuError::Io(e.to_string()))?;
-                zip.write_all(&manifest_bytes)?;
-                count += 1;
-
+                budget.transfer(
+                    "manifest.json",
+                    manifest_bytes.len() as u64,
+                    manifest_bytes.as_slice(),
+                    &mut zip,
+                )?;
                 zip.finish().map_err(|e| ManjuError::Io(e.to_string()))?;
-                let meta = std::fs::metadata(&zip_path_clone)?;
-                Ok((meta.len(), count))
+                temp.as_file().sync_all()?;
+                let bytes = temp.as_file().metadata()?.len();
+                temp.persist(&zip_path_clone).map_err(|e| e.error)?;
+                Ok((bytes, budget.entries))
             })
             .await
             .map_err(|e| ManjuError::Internal(e.to_string()))??;
-
-        let _ = std::fs::remove_dir_all(&temp_snapshot_dir);
 
         info!(
             project_id = %project_id,
@@ -213,62 +317,54 @@ impl ManjuCore {
                 let file = File::open(&zip_path)?;
                 let mut archive = ZipArchive::new(file)
                     .map_err(|e| ManjuError::Import(format!("无效的备份 ZIP 包: {e}")))?;
-                validate_zip_archive(&mut archive)?;
+                if archive.len() > MAX_ZIP_ENTRIES {
+                    return Err(ManjuError::Import(format!(
+                        "备份最多包含 {MAX_ZIP_ENTRIES} 个文件"
+                    )));
+                }
 
-                // Read manifest.json using bounded zip_guard reader (blocks spoofed-header zip bombs)
-                let manifest_bytes =
-                    read_zip_entry_bytes(&mut archive, "manifest.json").map_err(|_| {
-                        ManjuError::Import("备份包缺少或无法读取 manifest.json".to_string())
-                    })?;
+                let mut budget = BackupBudget::default();
+                let mut manifest_bytes = Vec::new();
+                let manifest_entry = archive
+                    .by_name("manifest.json")
+                    .map_err(|e| ManjuError::Import(format!("无法打开备份清单：{e}")))?;
+                budget.transfer(
+                    "manifest.json",
+                    manifest_entry.size(),
+                    manifest_entry,
+                    &mut manifest_bytes,
+                )?;
                 let manifest: BackupManifest = serde_json::from_slice(&manifest_bytes)
                     .map_err(|e| ManjuError::Import(format!("解析 manifest.json 失败: {e}")))?;
 
-                if !manifest.checksums.contains_key("project.db") {
+                if manifest.format_version != 1
+                    || !manifest.checksums.contains_key("project.db")
+                    || manifest.checksums.len() + 1 != archive.len()
+                {
                     return Err(ManjuError::Import(
-                        "备份包 manifest.json 缺少必需的 project.db 校验条目".to_string(),
+                        "备份格式不受支持或清单与文件不符".to_string(),
                     ));
                 }
 
-                let mut total_restored: u64 = 0;
-                const MAX_RESTORE_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
-
                 for (rel_path, expected_hash) in &manifest.checksums {
-                    let is_valid_entry = if rel_path == "project.db" {
-                        true
-                    } else if let Some(fname) = rel_path.strip_prefix("source/") {
-                        !fname.is_empty()
-                            && !fname.contains('/')
-                            && !fname.contains('\\')
-                            && !fname.contains("..")
-                            && !fname.contains(':')
-                    } else {
-                        false
-                    };
-                    if !is_valid_entry {
-                        return Err(ManjuError::Security(format!(
-                            "备份包包含非白名单或非法路径条目: {rel_path}"
-                        )));
+                    if rel_path == "manifest.json" {
+                        return Err(ManjuError::Import("备份清单包含自身校验条目".to_string()));
                     }
-
-                    let data = read_zip_entry_bytes(&mut archive, rel_path)?;
-                    total_restored = total_restored.saturating_add(data.len() as u64);
-                    if total_restored > MAX_RESTORE_TOTAL_BYTES {
-                        return Err(ManjuError::Security(
-                            "备份包解压总大小超过安全上限（128 MB）".to_string(),
-                        ));
-                    }
-
-                    let actual = sha256_bytes(&data);
+                    backup_entry_limit(rel_path)?;
+                    let entry = archive.by_name(rel_path).map_err(|e| {
+                        ManjuError::Import(format!("无法打开备份文件 {rel_path}：{e}"))
+                    })?;
+                    let out_file = target_root_clone.join(rel_path);
+                    let output = File::options()
+                        .write(true)
+                        .create_new(true)
+                        .open(&out_file)?;
+                    let actual = budget.transfer(rel_path, entry.size(), entry, output)?;
                     if &actual != expected_hash {
                         return Err(ManjuError::Import(format!(
                             "备份文件 {rel_path} SHA-256 校验失败，文件可能已损坏"
                         )));
                     }
-                    let out_file = target_root_clone.join(rel_path);
-                    if let Some(p) = out_file.parent() {
-                        std::fs::create_dir_all(p)?;
-                    }
-                    std::fs::write(&out_file, &data)?;
                 }
 
                 Ok(manifest)
@@ -324,7 +420,7 @@ impl ManjuCore {
         if exists > 0 {
             pool.close().await;
             return Err(ManjuError::Conflict(format!(
-                "项目 ID {orig_id}（{}）已存在于当前工作区，请先删除或备份原项目后再恢复",
+                "项目 ID {orig_id}（{}）已存在于当前工作区，请在另一工作区恢复，或保留备份后移除原项目再恢复",
                 manifest.project_name
             )));
         }
@@ -376,8 +472,70 @@ impl ManjuCore {
     }
 }
 
-fn sha256_bytes(data: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(data);
-    hex::encode(h.finalize())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_limits_allow_exact_boundary_and_reject_extra_bytes() {
+        let total = MAX_BACKUP_TOTAL_BYTES;
+        let mut budget = BackupBudget {
+            entries: 0,
+            bytes: total - 10,
+        };
+        let ten_bytes = [0; 10];
+        assert!(
+            budget
+                .transfer("project.db", 10, ten_bytes.as_slice(), std::io::sink())
+                .is_ok()
+        );
+        assert!(
+            budget
+                .transfer("source/test.txt", 1, [0].as_slice(), std::io::sink())
+                .is_err()
+        );
+
+        let limit = MAX_MANIFEST_BYTES;
+        let mut budget = BackupBudget::default();
+        assert!(
+            budget
+                .transfer(
+                    "manifest.json",
+                    limit,
+                    std::io::repeat(0).take(limit),
+                    std::io::sink()
+                )
+                .is_ok()
+        );
+        assert!(
+            budget
+                .transfer(
+                    "manifest.json",
+                    limit + 1,
+                    std::io::empty(),
+                    std::io::sink()
+                )
+                .is_err()
+        );
+        assert!(
+            budget
+                .transfer(
+                    "project.db",
+                    MAX_BACKUP_ENTRY_BYTES + 1,
+                    std::io::empty(),
+                    std::io::sink()
+                )
+                .is_err()
+        );
+        assert!(
+            budget
+                .transfer(
+                    "manifest.json",
+                    limit,
+                    std::io::repeat(0).take(limit + 1),
+                    std::io::sink()
+                )
+                .is_err()
+        );
+    }
 }

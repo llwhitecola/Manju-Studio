@@ -403,6 +403,13 @@ async fn test_ten_consecutive_episodes_anti_spoiler_snapshots_and_scene_isolatio
     assert_eq!(diff.items[0].status, "modified");
     assert_eq!(diff.items[1].status, "unchanged");
 
+    // Approval alone preserves the revalidation request caused by earlier episodes.
+    let before_edit = core.list_episodes(&proj.id, &season.id).await.unwrap();
+    assert!(before_edit[1].needs_revalidation);
+    // Model a baseline in which all current versions have since been audited.
+    sqlx::query("UPDATE episodes SET needs_revalidation = 0, reviewed_script_version_id = approved_script_version_id")
+        .execute(&ppool).await.unwrap();
+
     // 3. Edit EP004 -> verify EP005..EP010 flagged needs_revalidation = true, EP001..EP003 stay false
     let ep4_vers = core
         .list_script_versions(&proj.id, &episode_ids[3])

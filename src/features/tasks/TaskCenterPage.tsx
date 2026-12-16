@@ -15,12 +15,18 @@ export function TaskCenterPage() {
 
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
   const [stepsMap, setStepsMap] = useState<Record<string, JobStepDto[]>>({});
+  const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!activeProject) return;
     let disposed = false;
-    let unlisten: (() => void) | undefined;
+    const listeners: (() => void)[] = [];
+    function saveListener(unlisten: () => void) {
+      if (disposed) unlisten();
+      else listeners.push(unlisten);
+    }
+    void ipc.onAnalysisExecutionError(activeProject.id, setActionError).then(saveListener).catch(() => {});
     void ipc
       .onJobStatusChanged((changedJobId) => {
         if (disposed) return;
@@ -36,24 +42,24 @@ export function TaskCenterPage() {
             .catch(() => {});
         }
       })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlisten = fn;
-      })
+      .then(saveListener)
       .catch(() => {});
     return () => {
       disposed = true;
-      if (unlisten) unlisten();
+      listeners.forEach((unlisten) => unlisten());
     };
   }, [activeProject, expandedJobId, refreshJobs]);
 
   async function runJobAction(fn: () => Promise<unknown>) {
     setActionError(null);
+    setActionBusy(true);
     try {
       await fn();
       await refreshJobs();
     } catch (err) {
       setActionError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    } finally {
+      setActionBusy(false);
     }
   }
 
@@ -137,6 +143,7 @@ export function TaskCenterPage() {
                           <Button
                             size="sm"
                             variant="outline"
+                            disabled={actionBusy}
                             onClick={() => void runJobAction(() => ipc.jobPause(activeProject.id, job.id))}
                           >
                             <Pause className="h-3 w-3" />
@@ -146,20 +153,22 @@ export function TaskCenterPage() {
                         {(job.status === "paused" || job.status === "pending") && (
                           <Button
                             size="sm"
+                            disabled={actionBusy}
                             onClick={() => void runJobAction(() => ipc.jobResume(activeProject.id, job.id))}
                           >
                             <Play className="h-3 w-3" />
                             继续
                           </Button>
                         )}
-                        {job.status === "failed" && (
+                        {(job.status === "failed" || job.status === "cancelled") && (
                           <Button
                             size="sm"
                             variant="secondary"
+                            disabled={actionBusy}
                             onClick={() => void runJobAction(() => ipc.jobRetry(activeProject.id, job.id))}
                           >
                             <RotateCcw className="h-3 w-3" />
-                            重试失败步
+                            {job.status === "cancelled" ? "继续剩余章节" : "重试失败步"}
                           </Button>
                         )}
                         {(job.status === "running" ||
@@ -168,6 +177,7 @@ export function TaskCenterPage() {
                           <Button
                             size="sm"
                             variant="destructive"
+                            disabled={actionBusy}
                             onClick={() => void runJobAction(() => ipc.jobCancel(activeProject.id, job.id))}
                           >
                             <Square className="h-3 w-3" />

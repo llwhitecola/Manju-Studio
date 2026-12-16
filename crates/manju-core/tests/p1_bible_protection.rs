@@ -302,6 +302,48 @@ async fn test_approved_story_bible_protection_conflict_tracking_and_restrict_fk(
     assert_eq!(ev_after.len(), 1);
     assert_eq!(ev_after[0].id, ev_before[0].id);
 
+    let relationship = &rels_after[0];
+    let other = chars_after.iter().find(|c| c.name == "玄清长老").unwrap();
+    let relationship_evidence = core
+        .list_entity_evidence(&proj.id, "relationship", &relationship.id)
+        .await
+        .unwrap();
+    assert!(!relationship_evidence.is_empty());
+    sqlx::query(
+        "INSERT INTO character_aliases (id, character_id, alias, created_at, updated_at)
+         VALUES (?, ?, ?, '2026-01-01', '2026-01-01')",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(&linyuan.id)
+    .bind(&other.name)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(core.run_cross_chapter_merge(&proj.id).await.unwrap(), 0);
+    let after_merge = core.list_relationships(&proj.id).await.unwrap();
+    assert_eq!(after_merge.len(), 1);
+    assert_eq!(
+        after_merge[0].source_character_id,
+        relationship.source_character_id
+    );
+    assert_eq!(
+        after_merge[0].target_character_id,
+        relationship.target_character_id
+    );
+    let merge_evidence = core
+        .list_entity_evidence(&proj.id, "relationship", &relationship.id)
+        .await
+        .unwrap();
+    assert_eq!(merge_evidence.len(), relationship_evidence.len());
+    assert_eq!(merge_evidence[0].id, relationship_evidence[0].id);
+    assert!(
+        core.list_characters(&proj.id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|c| c.id == other.id && c.approval_status == ApprovalStatus::Conflict,)
+    );
+
     // Verify ON DELETE RESTRICT blocks deleting a source_segment referenced by evidence_links
     let referenced_seg_id = &ev_after[0].segment_id;
     let del_res = sqlx::query("DELETE FROM source_segments WHERE id = ?")

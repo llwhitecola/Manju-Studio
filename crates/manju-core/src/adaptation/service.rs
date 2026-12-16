@@ -822,10 +822,17 @@ async fn gather_adaptation_context(
         bible.push_str(&format!("世界规则 {t}：{d}\n"));
     }
 
-    let book_row = sqlx::query(
-        "SELECT synopsis, core_theme, main_storyline FROM book_analyses WHERE project_id = ? ORDER BY analysis_version DESC LIMIT 1",
+    let document_id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM source_documents WHERE project_id = ? ORDER BY doc_version DESC LIMIT 1",
     )
     .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    let book_row = sqlx::query(
+        "SELECT synopsis, core_theme, main_storyline FROM book_analyses WHERE project_id = ? AND document_id = ? ORDER BY analysis_version DESC LIMIT 1",
+    )
+    .bind(project_id)
+    .bind(&document_id)
     .fetch_optional(pool)
     .await?;
 
@@ -843,10 +850,11 @@ async fn gather_adaptation_context(
         "SELECT c.id, c.chapter_number, c.title,
                 (SELECT cs.summary FROM chapter_summaries cs WHERE cs.chapter_id = c.id ORDER BY cs.analysis_version DESC LIMIT 1) AS summary
          FROM chapters c
-         WHERE c.is_ignored = 0
+         WHERE c.is_ignored = 0 AND c.document_id = ?
          ORDER BY c.chapter_number ASC
          LIMIT 200",
     )
+    .bind(&document_id)
     .fetch_all(pool)
     .await?;
 

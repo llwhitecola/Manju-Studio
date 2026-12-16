@@ -4,7 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ipc, IpcError } from "@/lib/ipc/client";
-import type { EpisodeOutlineDto, ReviewIssueDto, SeasonDto } from "@/lib/ipc/types";
+import type { EpisodeOutlineDto, ReviewIssueDto, ReviewTargetDto, SeasonDto } from "@/lib/ipc/types";
 import { useAppStore } from "@/stores/useAppStore";
 
 export function QualityReviewPage() {
@@ -15,11 +15,13 @@ export function QualityReviewPage() {
   const [selectedSeasonId, setSelectedSeasonId] = useState<string | null>(null);
   const [episodes, setEpisodes] = useState<EpisodeOutlineDto[]>([]);
   const [selectedEpisodeId, setSelectedEpisodeId] = useState<string | null>(null);
+  const [target, setTarget] = useState<ReviewTargetDto | null>(null);
   const [issues, setIssues] = useState<ReviewIssueDto[]>([]);
   const [severityFilter, setSeverityFilter] = useState<string>("all");
 
   const [running, setRunning] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [partial, setPartial] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -47,19 +49,29 @@ export function QualityReviewPage() {
       .catch(() => {});
   }, [activeProject, selectedSeasonId]);
 
-  async function loadIssues(epId: string | null) {
-    if (!activeProject) return;
-    try {
-      const list = await ipc.reviewIssuesList(activeProject.id, epId);
-      setIssues(list);
-    } catch (err) {
-      setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
-    }
-  }
-
   useEffect(() => {
-    void loadIssues(selectedEpisodeId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setTarget(null);
+    setIssues([]);
+    setNotice(null);
+    setError(null);
+    if (!activeProject || !selectedEpisodeId) return;
+    const projectId = activeProject.id;
+    const episodeId = selectedEpisodeId;
+    let cancelled = false;
+    async function loadTarget() {
+      try {
+        const current = await ipc.reviewTargetGet(projectId, episodeId);
+        const issues = current ? await ipc.reviewIssuesList(projectId, episodeId, current.id) : [];
+        if (!cancelled) {
+          setTarget(current);
+          setIssues(issues);
+        }
+      } catch (err) {
+        if (!cancelled) setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+      }
+    }
+    void loadTarget();
+    return () => { cancelled = true; };
   }, [activeProject?.id, selectedEpisodeId]);
 
   if (!activeProject) {
@@ -76,7 +88,7 @@ export function QualityReviewPage() {
   }
 
   async function handleRunReview() {
-    if (!activeProject || !selectedEpisodeId) return;
+    if (!activeProject || !selectedEpisodeId || !target) return;
     setRunning(true);
     setError(null);
     setNotice(null);
@@ -84,9 +96,13 @@ export function QualityReviewPage() {
       const res = await ipc.reviewRunEpisode({
         projectId: activeProject.id,
         episodeId: selectedEpisodeId,
+        scriptVersionId: target.id,
       });
-      setIssues(res);
-      setNotice(`质量审核完成，当前分集共 ${res.length} 条记录（已确认剧本未被自动修改）`);
+      setIssues(res.issues);
+      setPartial(res.skippedReason !== null);
+      setNotice(res.skippedReason
+        ? `v${res.versionNumber} 已检查时长。 ${res.skippedReason}。`
+        : `v${res.versionNumber} 的 12 项质量审核完成，共 ${res.issues.length} 条问题记录。`);
     } catch (err) {
       setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
     } finally {
@@ -95,9 +111,13 @@ export function QualityReviewPage() {
   }
 
   async function handleSetStatus(issueId: string, status: string) {
-    if (!activeProject) return;
-    await ipc.reviewIssueUpdateStatus(activeProject.id, issueId, status);
-    await loadIssues(selectedEpisodeId);
+    if (!activeProject || !selectedEpisodeId || !target) return;
+    try {
+      await ipc.reviewIssueUpdateStatus(activeProject.id, issueId, status);
+      setIssues(await ipc.reviewIssuesList(activeProject.id, selectedEpisodeId, target.id));
+    } catch (err) {
+      setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    }
   }
 
   const filtered =
@@ -117,7 +137,7 @@ export function QualityReviewPage() {
 
         <Button
           size="sm"
-          disabled={running || !selectedEpisodeId}
+          disabled={running || !target}
           onClick={() => void handleRunReview()}
         >
           {running ? (
@@ -135,13 +155,16 @@ export function QualityReviewPage() {
         </div>
       )}
       {notice && (
-        <div className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 text-xs text-emerald-200">
+        <div role="status" className={`rounded-md border px-4 py-2.5 text-xs ${
+          partial ? "border-amber-500/40 bg-amber-500/15 text-amber-200" : "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+        }`}>
           {notice}
         </div>
       )}
 
       <div className="flex flex-wrap items-center gap-3 text-xs">
         <select
+          disabled={running}
           value={selectedSeasonId ?? ""}
           onChange={(e) => setSelectedSeasonId(e.target.value)}
           className="h-8 rounded-md border border-input bg-background px-2.5 text-xs"
@@ -154,6 +177,7 @@ export function QualityReviewPage() {
         </select>
 
         <select
+          disabled={running}
           value={selectedEpisodeId ?? ""}
           onChange={(e) => setSelectedEpisodeId(e.target.value)}
           className="h-8 rounded-md border border-input bg-background px-2.5 text-xs"
@@ -164,6 +188,10 @@ export function QualityReviewPage() {
             </option>
           ))}
         </select>
+
+        {target && <Badge variant="outline">
+          审核与导出版本 v{target.versionNumber} · {target.isApproved ? "已定稿" : "最新草稿"}
+        </Badge>}
 
         <div className="flex gap-1 rounded-md border border-border bg-card p-1">
           {["all", "critical", "high", "medium", "low"].map((sev) => (
@@ -186,7 +214,7 @@ export function QualityReviewPage() {
       <Card>
         <CardHeader>
           <CardTitle className="text-sm">审核问题列表（{filtered.length} 条）</CardTitle>
-          <CardDescription>人工逐条确认采纳、忽略或标记已解决</CardDescription>
+          <CardDescription>{target ? `v${target.versionNumber} 的问题记录` : "请选择已有剧本的分集"}</CardDescription>
         </CardHeader>
         <CardContent>
           {filtered.length === 0 ? (

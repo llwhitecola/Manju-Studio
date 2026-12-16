@@ -110,6 +110,11 @@ fn single_scene_schema() -> Value {
     })
 }
 
+pub(crate) const DEFAULT_SCRIPT_VERSION_SQL: &str =
+    "SELECT COALESCE(approved_script_version_id, (
+        SELECT id FROM script_versions WHERE episode_id = episodes.id ORDER BY version_number DESC LIMIT 1
+    )) FROM episodes WHERE id = ?";
+
 impl ManjuCore {
     pub async fn generate_episode_script(
         &self,
@@ -274,7 +279,11 @@ impl ManjuCore {
         // If version_id is provided AND not yet approved, update in place; otherwise fork a new version!
         let can_update_in_place = if let Some(vid) = input.version_id.as_deref() {
             let is_approved: Option<i64> =
-                sqlx::query_scalar("SELECT is_approved FROM script_versions WHERE id = ?")
+                sqlx::query_scalar(
+                    "SELECT is_approved OR EXISTS (
+                        SELECT 1 FROM continuity_snapshots WHERE script_version_id = script_versions.id
+                    ) FROM script_versions WHERE id = ?",
+                )
                     .bind(vid)
                     .fetch_optional(&pool)
                     .await?;
@@ -293,7 +302,9 @@ impl ManjuCore {
             let upd = sqlx::query(
                 "UPDATE script_versions
                  SET content_json = ?, estimated_duration = ?, revision_note = COALESCE(?, revision_note), updated_at = ?
-                 WHERE id = ? AND episode_id = ? AND is_approved = 0",
+                 WHERE id = ? AND episode_id = ? AND is_approved = 0 AND NOT EXISTS (
+                     SELECT 1 FROM continuity_snapshots WHERE script_version_id = script_versions.id
+                 )",
             )
             .bind(&content_json)
             .bind(report.total_secs)
@@ -323,9 +334,12 @@ impl ManjuCore {
             )
             .await?;
 
-            sqlx::query("UPDATE episodes SET estimated_duration = ?, updated_at = ? WHERE id = ?")
+            sqlx::query("UPDATE episodes SET estimated_duration = ?, updated_at = ?,
+                needs_revalidation = CASE WHEN approved_script_version_id IS NULL
+                    AND reviewed_script_version_id = ? THEN 1 ELSE needs_revalidation END WHERE id = ?")
                 .bind(report.total_secs)
                 .bind(&now)
+                .bind(&vid)
                 .bind(&input.episode_id)
                 .execute(&mut *tx)
                 .await?;
@@ -360,9 +374,8 @@ impl ManjuCore {
         version_id: &str,
     ) -> ManjuResult<ScriptVersionDto> {
         let pool = self.get_project_pool_for_id(project_id).await?;
-        let ver = self
-            .get_script_version(project_id, version_id, None)
-            .await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let ver = read_script_version(&mut *tx, version_id, None).await?;
         if ver.episode_id != episode_id {
             return Err(ManjuError::Validation(
                 "指定剧本版本不属于当前分集，无法批准定稿".to_string(),
@@ -386,7 +399,6 @@ impl ManjuCore {
         });
         let open_threads = json!([ver.content.ending_hook.clone()]);
 
-        let mut tx = pool.begin().await?;
         sqlx::query("UPDATE script_versions SET is_approved = 0 WHERE episode_id = ?")
             .bind(episode_id)
             .execute(&mut *tx)
@@ -399,13 +411,16 @@ impl ManjuCore {
         sqlx::query(
             "UPDATE episodes
              SET approved_script_version_id = ?, current_script_version_id = ?,
-                 estimated_duration = ?, needs_revalidation = 0, status = 'approved', updated_at = ?
+                 estimated_duration = ?, status = 'approved', updated_at = ?,
+                 needs_revalidation = CASE WHEN reviewed_script_version_id IS NOT NULL
+                                                AND reviewed_script_version_id != ? THEN 1 ELSE needs_revalidation END
              WHERE id = ?",
         )
         .bind(version_id)
         .bind(version_id)
         .bind(ver.duration_report.total_secs)
         .bind(&now)
+        .bind(version_id)
         .bind(episode_id)
         .execute(&mut *tx)
         .await?;
@@ -461,34 +476,7 @@ impl ManjuCore {
         chars_per_minute: Option<f64>,
     ) -> ManjuResult<ScriptVersionDto> {
         let pool = self.get_project_pool_for_id(project_id).await?;
-        let row = sqlx::query(
-            "SELECT id, episode_id, version_number, content_json, provider_id, model_id,
-                    revision_note, is_approved, created_at, updated_at
-             FROM script_versions WHERE id = ?",
-        )
-        .bind(version_id)
-        .fetch_optional(&pool)
-        .await?
-        .ok_or_else(|| ManjuError::NotFound(format!("剧本版本 {version_id} 不存在")))?;
-
-        let raw_json: String = row.try_get("content_json")?;
-        let mut content: ScriptContentPayload = serde_json::from_str(&raw_json)
-            .map_err(|e| ManjuError::Database(format!("剧本版本 JSON 损坏: {e}")))?;
-        let report = estimate_script_duration(&mut content.scenes, chars_per_minute);
-
-        Ok(ScriptVersionDto {
-            id: row.try_get("id")?,
-            episode_id: row.try_get("episode_id")?,
-            version_number: row.try_get("version_number")?,
-            content,
-            duration_report: report,
-            provider_id: row.try_get("provider_id")?,
-            model_id: row.try_get("model_id")?,
-            revision_note: row.try_get("revision_note")?,
-            is_approved: row.try_get::<i64, _>("is_approved")? != 0,
-            created_at: row.try_get("created_at")?,
-            updated_at: row.try_get("updated_at")?,
-        })
+        read_script_version(&pool, version_id, chars_per_minute).await
     }
 
     pub async fn diff_script_versions(
@@ -574,6 +562,41 @@ impl ManjuCore {
     }
 }
 
+async fn read_script_version<'a>(
+    executor: impl sqlx::SqliteExecutor<'a>,
+    version_id: &str,
+    chars_per_minute: Option<f64>,
+) -> ManjuResult<ScriptVersionDto> {
+    let row = sqlx::query(
+        "SELECT id, episode_id, version_number, content_json, provider_id, model_id,
+                    revision_note, is_approved, created_at, updated_at
+             FROM script_versions WHERE id = ?",
+    )
+    .bind(version_id)
+    .fetch_optional(executor)
+    .await?
+    .ok_or_else(|| ManjuError::NotFound(format!("剧本版本 {version_id} 不存在")))?;
+
+    let raw_json: String = row.try_get("content_json")?;
+    let mut content: ScriptContentPayload = serde_json::from_str(&raw_json)
+        .map_err(|e| ManjuError::Database(format!("剧本版本 JSON 损坏: {e}")))?;
+    let report = estimate_script_duration(&mut content.scenes, chars_per_minute);
+
+    Ok(ScriptVersionDto {
+        id: row.try_get("id")?,
+        episode_id: row.try_get("episode_id")?,
+        version_number: row.try_get("version_number")?,
+        content,
+        duration_report: report,
+        provider_id: row.try_get("provider_id")?,
+        model_id: row.try_get("model_id")?,
+        revision_note: row.try_get("revision_note")?,
+        is_approved: row.try_get::<i64, _>("is_approved")? != 0,
+        created_at: row.try_get("created_at")?,
+        updated_at: row.try_get("updated_at")?,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn insert_new_script_version(
     pool: &SqlitePool,
@@ -621,7 +644,9 @@ async fn insert_new_script_version(
     insert_scenes_rows(&mut tx, episode_id, &version_id, &payload.scenes, &now).await?;
 
     sqlx::query(
-        "UPDATE episodes SET current_script_version_id = ?, estimated_duration = ?, updated_at = ? WHERE id = ?",
+        "UPDATE episodes SET current_script_version_id = ?, estimated_duration = ?, updated_at = ?,
+            needs_revalidation = CASE WHEN approved_script_version_id IS NULL
+                AND reviewed_script_version_id IS NOT NULL THEN 1 ELSE needs_revalidation END WHERE id = ?",
     )
     .bind(&version_id)
     .bind(estimated_duration)
