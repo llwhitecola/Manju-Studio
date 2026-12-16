@@ -1364,24 +1364,80 @@ impl ManjuCore {
             let dst_id =
                 resolve_or_lookup_char(&mut tx, project_id, &dst_name, &char_id_by_name).await?;
             if let (Some(sid), Some(did)) = (src_id, dst_id) {
-                let rel_id = Uuid::new_v4().to_string();
-                sqlx::query(
-                    "INSERT INTO character_relationships (
-                        id, project_id, source_character_id, target_character_id, relationship_type,
-                        description, valid_from_chapter, approval_status, created_at, updated_at
-                     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+                let new_desc = json_str(rel, "description");
+                let existing_rel = sqlx::query(
+                    "SELECT id, relationship_type, description, approval_status
+                     FROM character_relationships
+                     WHERE project_id = ? AND source_character_id = ? AND target_character_id = ?
+                       AND COALESCE(valid_from_chapter, -1) = ?
+                     LIMIT 1",
                 )
-                .bind(&rel_id)
                 .bind(project_id)
                 .bind(&sid)
                 .bind(&did)
-                .bind(&rel_type)
-                .bind(json_str(rel, "description"))
                 .bind(chapter_number)
-                .bind(&now)
-                .bind(&now)
-                .execute(&mut *tx)
+                .fetch_optional(&mut *tx)
                 .await?;
+
+                let rel_id = if let Some(row) = existing_rel {
+                    let rid: String = row.try_get("id")?;
+                    let prev_type: String = row.try_get("relationship_type")?;
+                    let prev_desc: String = row.try_get("description")?;
+                    let st = ApprovalStatus::parse(&row.try_get::<String, _>("approval_status")?);
+                    if st.is_protected() {
+                        if prev_type != rel_type || (!new_desc.is_empty() && prev_desc != new_desc)
+                        {
+                            record_entity_revision(
+                                &mut tx,
+                                project_id,
+                                "relationship",
+                                &rid,
+                                "conflict",
+                                &format!("第 {chapter_number} 章 AI 重新分析关系冲突建议（未覆盖已确认设定）"),
+                                &json!({
+                                    "suggestedType": rel_type,
+                                    "suggestedDescription": new_desc,
+                                    "chapterId": chapter_id,
+                                }),
+                                &now,
+                            )
+                            .await?;
+                        }
+                    } else {
+                        sqlx::query(
+                            "UPDATE character_relationships
+                             SET relationship_type = ?, description = COALESCE(NULLIF(?, ''), description), updated_at = ?
+                             WHERE id = ?",
+                        )
+                        .bind(&rel_type)
+                        .bind(&new_desc)
+                        .bind(&now)
+                        .bind(&rid)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                    rid
+                } else {
+                    let rid = Uuid::new_v4().to_string();
+                    sqlx::query(
+                        "INSERT INTO character_relationships (
+                            id, project_id, source_character_id, target_character_id, relationship_type,
+                            description, valid_from_chapter, approval_status, created_at, updated_at
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+                    )
+                    .bind(&rid)
+                    .bind(project_id)
+                    .bind(&sid)
+                    .bind(&did)
+                    .bind(&rel_type)
+                    .bind(&new_desc)
+                    .bind(chapter_number)
+                    .bind(&now)
+                    .bind(&now)
+                    .execute(&mut *tx)
+                    .await?;
+                    rid
+                };
 
                 let quote = json_str(rel, "quote");
                 if !quote.is_empty() {
@@ -1432,20 +1488,40 @@ impl ManjuCore {
             }
         }
 
-        // Factions
+        // Factions (protect approved/modified records from silent overwrite)
         for fac in &all_factions {
             let name = json_str(fac, "name");
             if name.is_empty() {
                 continue;
             }
-            let exists: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM factions WHERE project_id = ? AND name = ?",
+            let new_desc = json_str(fac, "description");
+            let existing = sqlx::query(
+                "SELECT id, description, approval_status FROM factions WHERE project_id = ? AND name = ? LIMIT 1",
             )
             .bind(project_id)
             .bind(&name)
-            .fetch_one(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
-            if exists == 0 {
+            if let Some(row) = existing {
+                let fid: String = row.try_get("id")?;
+                let prev_desc: String = row.try_get("description")?;
+                let st = ApprovalStatus::parse(&row.try_get::<String, _>("approval_status")?);
+                if st.is_protected() && !new_desc.is_empty() && new_desc != prev_desc {
+                    record_entity_revision(
+                        &mut tx,
+                        project_id,
+                        "faction",
+                        &fid,
+                        "conflict",
+                        &format!(
+                            "第 {chapter_number} 章 AI 重新分析势力冲突建议（未覆盖已确认设定）"
+                        ),
+                        &json!({ "suggestedDescription": new_desc, "chapterId": chapter_id }),
+                        &now,
+                    )
+                    .await?;
+                }
+            } else {
                 sqlx::query(
                     "INSERT INTO factions (id, project_id, name, description, source_chapter_id, approval_status, created_at, updated_at)
                      VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
@@ -1453,7 +1529,7 @@ impl ManjuCore {
                 .bind(Uuid::new_v4().to_string())
                 .bind(project_id)
                 .bind(&name)
-                .bind(json_str(fac, "description"))
+                .bind(&new_desc)
                 .bind(chapter_id)
                 .bind(&now)
                 .bind(&now)
@@ -1462,13 +1538,14 @@ impl ManjuCore {
             }
         }
 
-        // World Rules
+        // World Rules (protect approved/modified records from overwrite & deduplicate)
         for wr in &all_world_rules {
             let title = json_str(wr, "title");
             if title.is_empty() {
                 continue;
             }
-            let wr_id = Uuid::new_v4().to_string();
+            let new_desc = json_str(wr, "description");
+            let new_lim = json_str(wr, "limitations");
             let category = {
                 let c = json_str(wr, "category");
                 if c.is_empty() {
@@ -1477,21 +1554,76 @@ impl ManjuCore {
                     c
                 }
             };
-            sqlx::query(
-                "INSERT INTO world_rules (id, project_id, category, title, description, limitations, source_chapter_id, approval_status, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+
+            let existing = sqlx::query(
+                "SELECT id, description, limitations, approval_status
+                 FROM world_rules WHERE project_id = ? AND title = ? LIMIT 1",
             )
-            .bind(&wr_id)
             .bind(project_id)
-            .bind(&category)
             .bind(&title)
-            .bind(json_str(wr, "description"))
-            .bind(json_str(wr, "limitations"))
-            .bind(chapter_id)
-            .bind(&now)
-            .bind(&now)
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
+
+            let wr_id = if let Some(row) = existing {
+                let wid: String = row.try_get("id")?;
+                let prev_desc: String = row.try_get("description")?;
+                let prev_lim: String = row.try_get("limitations")?;
+                let st = ApprovalStatus::parse(&row.try_get::<String, _>("approval_status")?);
+                if st.is_protected() {
+                    if (!new_desc.is_empty() && new_desc != prev_desc)
+                        || (!new_lim.is_empty() && new_lim != prev_lim)
+                    {
+                        record_entity_revision(
+                            &mut tx,
+                            project_id,
+                            "world_rule",
+                            &wid,
+                            "conflict",
+                            &format!("第 {chapter_number} 章 AI 重新分析世界观冲突建议（未覆盖已确认设定）"),
+                            &json!({
+                                "suggestedDescription": new_desc,
+                                "suggestedLimitations": new_lim,
+                                "chapterId": chapter_id,
+                            }),
+                            &now,
+                        )
+                        .await?;
+                    }
+                } else {
+                    sqlx::query(
+                        "UPDATE world_rules
+                         SET description = COALESCE(NULLIF(?, ''), description),
+                             limitations = COALESCE(NULLIF(?, ''), limitations),
+                             updated_at = ?
+                         WHERE id = ?",
+                    )
+                    .bind(&new_desc)
+                    .bind(&new_lim)
+                    .bind(&now)
+                    .bind(&wid)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                wid
+            } else {
+                let wid = Uuid::new_v4().to_string();
+                sqlx::query(
+                    "INSERT INTO world_rules (id, project_id, category, title, description, limitations, source_chapter_id, approval_status, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+                )
+                .bind(&wid)
+                .bind(project_id)
+                .bind(&category)
+                .bind(&title)
+                .bind(&new_desc)
+                .bind(&new_lim)
+                .bind(chapter_id)
+                .bind(&now)
+                .bind(&now)
+                .execute(&mut *tx)
+                .await?;
+                wid
+            };
 
             let quote = json_str(wr, "quote");
             if !quote.is_empty() {
@@ -1511,13 +1643,13 @@ impl ManjuCore {
             }
         }
 
-        // Timeline Events
+        // Timeline Events (protect approved/modified records from overwrite & deduplicate)
         for (idx, ev) in all_events.iter().enumerate() {
             let title = json_str(ev, "title");
             if title.is_empty() {
                 continue;
             }
-            let ev_id = Uuid::new_v4().to_string();
+            let new_desc = json_str(ev, "description");
             let story_time = {
                 let st = json_str(ev, "story_time");
                 if st.is_empty() { None } else { Some(st) }
@@ -1527,25 +1659,76 @@ impl ManjuCore {
                 .and_then(Value::as_bool)
                 .unwrap_or(story_time.is_none());
 
-            sqlx::query(
-                "INSERT INTO timeline_events (
-                    id, project_id, title, description, story_time, narrative_order,
-                    source_chapter_id, is_time_uncertain, confidence, approval_status,
-                    created_at, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0.85, 'pending', ?, ?)",
+            let existing = sqlx::query(
+                "SELECT id, description, story_time, approval_status
+                 FROM timeline_events WHERE project_id = ? AND title = ? LIMIT 1",
             )
-            .bind(&ev_id)
             .bind(project_id)
             .bind(&title)
-            .bind(json_str(ev, "description"))
-            .bind(&story_time)
-            .bind(chapter_number * 100 + idx as i64)
-            .bind(chapter_id)
-            .bind(if uncertain { 1_i64 } else { 0_i64 })
-            .bind(&now)
-            .bind(&now)
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
+
+            let ev_id = if let Some(row) = existing {
+                let eid: String = row.try_get("id")?;
+                let prev_desc: String = row.try_get("description")?;
+                let prev_time: Option<String> = row.try_get("story_time")?;
+                let st = ApprovalStatus::parse(&row.try_get::<String, _>("approval_status")?);
+                if st.is_protected() {
+                    if (!new_desc.is_empty() && new_desc != prev_desc)
+                        || (story_time.is_some() && story_time != prev_time)
+                    {
+                        record_entity_revision(
+                            &mut tx,
+                            project_id,
+                            "timeline_event",
+                            &eid,
+                            "conflict",
+                            &format!("第 {chapter_number} 章 AI 重新分析时间线冲突建议（未覆盖已确认设定）"),
+                            &json!({
+                                "suggestedDescription": new_desc,
+                                "suggestedStoryTime": story_time,
+                                "chapterId": chapter_id,
+                            }),
+                            &now,
+                        )
+                        .await?;
+                    }
+                } else {
+                    sqlx::query(
+                        "UPDATE timeline_events
+                         SET description = COALESCE(NULLIF(?, ''), description), updated_at = ?
+                         WHERE id = ?",
+                    )
+                    .bind(&new_desc)
+                    .bind(&now)
+                    .bind(&eid)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                eid
+            } else {
+                let eid = Uuid::new_v4().to_string();
+                sqlx::query(
+                    "INSERT INTO timeline_events (
+                        id, project_id, title, description, story_time, narrative_order,
+                        source_chapter_id, is_time_uncertain, confidence, approval_status,
+                        created_at, updated_at
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0.85, 'pending', ?, ?)",
+                )
+                .bind(&eid)
+                .bind(project_id)
+                .bind(&title)
+                .bind(&new_desc)
+                .bind(&story_time)
+                .bind(chapter_number * 100 + idx as i64)
+                .bind(chapter_id)
+                .bind(if uncertain { 1_i64 } else { 0_i64 })
+                .bind(&now)
+                .bind(&now)
+                .execute(&mut *tx)
+                .await?;
+                eid
+            };
 
             let quote = json_str(ev, "quote");
             if !quote.is_empty() {
@@ -1565,34 +1748,87 @@ impl ManjuCore {
             }
         }
 
-        // Foreshadowing
+        // Foreshadowing (protect approved/modified records from overwrite & deduplicate)
         for fs in &all_foreshadowing {
             let title = json_str(fs, "title");
             if title.is_empty() {
                 continue;
             }
-            let fs_id = Uuid::new_v4().to_string();
+            let new_desc = json_str(fs, "description");
             let st_raw = json_str(fs, "status");
             let fs_status = match st_raw.as_str() {
                 "resolved" | "partial" | "uncertain" | "not_foreshadowing" => st_raw.as_str(),
                 _ => "open",
             };
-            sqlx::query(
-                "INSERT INTO foreshadowing (
-                    id, project_id, title, description, first_chapter_id, status,
-                    approval_status, created_at, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+
+            let existing = sqlx::query(
+                "SELECT id, description, status, approval_status
+                 FROM foreshadowing WHERE project_id = ? AND title = ? LIMIT 1",
             )
-            .bind(&fs_id)
             .bind(project_id)
             .bind(&title)
-            .bind(json_str(fs, "description"))
-            .bind(chapter_id)
-            .bind(fs_status)
-            .bind(&now)
-            .bind(&now)
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
+
+            let fs_id = if let Some(row) = existing {
+                let fid: String = row.try_get("id")?;
+                let prev_desc: String = row.try_get("description")?;
+                let prev_st: String = row.try_get("status")?;
+                let st = ApprovalStatus::parse(&row.try_get::<String, _>("approval_status")?);
+                if st.is_protected() {
+                    if (!new_desc.is_empty() && new_desc != prev_desc) || fs_status != prev_st {
+                        record_entity_revision(
+                            &mut tx,
+                            project_id,
+                            "foreshadowing",
+                            &fid,
+                            "conflict",
+                            &format!(
+                                "第 {chapter_number} 章 AI 重新分析伏笔冲突建议（未覆盖已确认设定）"
+                            ),
+                            &json!({
+                                "suggestedDescription": new_desc,
+                                "suggestedStatus": fs_status,
+                                "chapterId": chapter_id,
+                            }),
+                            &now,
+                        )
+                        .await?;
+                    }
+                } else {
+                    sqlx::query(
+                        "UPDATE foreshadowing
+                         SET description = COALESCE(NULLIF(?, ''), description), status = ?, updated_at = ?
+                         WHERE id = ?",
+                    )
+                    .bind(&new_desc)
+                    .bind(fs_status)
+                    .bind(&now)
+                    .bind(&fid)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                fid
+            } else {
+                let fid = Uuid::new_v4().to_string();
+                sqlx::query(
+                    "INSERT INTO foreshadowing (
+                        id, project_id, title, description, first_chapter_id, status,
+                        approval_status, created_at, updated_at
+                     ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+                )
+                .bind(&fid)
+                .bind(project_id)
+                .bind(&title)
+                .bind(&new_desc)
+                .bind(chapter_id)
+                .bind(fs_status)
+                .bind(&now)
+                .bind(&now)
+                .execute(&mut *tx)
+                .await?;
+                fid
+            };
 
             let quote = json_str(fs, "quote");
             if !quote.is_empty() {
