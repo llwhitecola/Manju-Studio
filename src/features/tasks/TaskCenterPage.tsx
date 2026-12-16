@@ -146,22 +146,85 @@ export function TaskCenterPage() {
                     {job.lastError && <div className="text-red-300">{job.lastError}</div>}
 
                     {expanded && (
-                      <div className="mt-2 max-h-56 overflow-y-auto divide-y divide-border rounded border border-border bg-background/50">
-                        {steps.map((st) => (
-                          <div key={st.id} className="flex items-center justify-between px-3 py-1.5 text-[11px]">
-                            <span className="truncate">
-                              #{st.stepNo} · {st.targetRef ?? st.stepType}
-                            </span>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <Badge variant="outline">{st.status}</Badge>
-                              {st.lastError && (
-                                <span className="max-w-[200px] truncate text-red-300">
-                                  {st.lastError}
-                                </span>
-                              )}
+                      <div className="mt-2 space-y-2">
+                        <div className="flex flex-wrap gap-3 text-[11px] text-muted-foreground">
+                          <span>总步骤：{steps.length}</span>
+                          <span className="text-emerald-300">
+                            成功：{steps.filter((s) => s.status === "completed").length}
+                          </span>
+                          <span className="text-red-300">
+                            失败：{steps.filter((s) => s.status === "failed").length}
+                          </span>
+                          <span className="text-amber-300">
+                            结果未知：{steps.filter((s) => s.status === "unknown_outcome").length}
+                          </span>
+                          <span>
+                            剩余待执行：{steps.filter((s) => s.status === "pending").length}
+                          </span>
+                        </div>
+                        <div className="max-h-56 overflow-y-auto divide-y divide-border rounded border border-border bg-background/50">
+                          {steps.map((st) => (
+                            <div key={st.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-[11px]">
+                              <span className="truncate">
+                                #{st.stepNo} · {st.targetRef ?? st.stepType}（尝试 {st.attempt} 次）
+                              </span>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <Badge
+                                  variant={
+                                    st.status === "unknown_outcome"
+                                      ? "warning"
+                                      : st.status === "failed"
+                                        ? "destructive"
+                                        : st.status === "completed"
+                                          ? "success"
+                                          : "outline"
+                                  }
+                                >
+                                  {st.status}
+                                </Badge>
+                                {st.status === "unknown_outcome" && (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      variant="secondary"
+                                      onClick={() =>
+                                        void ipc
+                                          .jobResolveUnknownStep(activeProject.id, job.id, st.id, "retry")
+                                          .then(async () => {
+                                            await refreshJobs();
+                                            const updated = await ipc.jobStepsList(activeProject.id, job.id);
+                                            setStepsMap((prev) => ({ ...prev, [job.id]: updated }));
+                                          })
+                                      }
+                                    >
+                                      确认重跑
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() =>
+                                        void ipc
+                                          .jobResolveUnknownStep(activeProject.id, job.id, st.id, "skip")
+                                          .then(async () => {
+                                            await refreshJobs();
+                                            const updated = await ipc.jobStepsList(activeProject.id, job.id);
+                                            setStepsMap((prev) => ({ ...prev, [job.id]: updated }));
+                                          })
+                                      }
+                                    >
+                                      跳过此步
+                                    </Button>
+                                  </>
+                                )}
+                                {st.lastError && (
+                                  <span className="max-w-[220px] truncate text-red-300" title={st.lastError}>
+                                    {st.lastError}
+                                  </span>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          ))}
+                        </div>
                       </div>
                     )}
                   </div>

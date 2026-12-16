@@ -81,28 +81,130 @@ impl JobControlRegistry {
 }
 
 impl ManjuCore {
-    /// 恢复因应用异常退出而租约过期的 `running` 任务为 `pending`，支持断点续跑。
+    /// 恢复因应用异常退出而租约过期的 `running` 任务：
+    /// - 若存在在途 `running` 子步骤（可能已向云端/本地发送请求但尚未写库），标记为 `unknown_outcome`，
+    ///   绝不静默重发以避免重复计费，由用户显式选择重试或跳过；
+    /// - 若无在途子步骤（在步骤间隙退出），安全重置为 `pending` 供继续执行。
     pub async fn recover_stale_jobs(&self, project_id: &str) -> ManjuResult<i64> {
         let pool = self.get_project_pool_for_id(project_id).await?;
         let now = now_utc_iso();
-        let res = sqlx::query(
-            "UPDATE jobs
-             SET status = 'pending', lease_until = NULL, updated_at = ?
+
+        let stale_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM jobs
              WHERE status = 'running' AND (lease_until IS NULL OR lease_until < ?)",
         )
         .bind(&now)
-        .bind(&now)
-        .execute(&pool)
+        .fetch_all(&pool)
         .await?;
 
-        sqlx::query(
-            "UPDATE job_steps SET status = 'pending', updated_at = ? WHERE status = 'running'",
+        let mut recovered = 0_i64;
+        for jid in stale_ids {
+            let inflight_steps: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM job_steps WHERE job_id = ? AND status = 'running'",
+            )
+            .bind(&jid)
+            .fetch_one(&pool)
+            .await?;
+
+            if inflight_steps > 0 {
+                let reason = "应用在 AI 请求返回前异常退出，请求结果未知（为防止重复计费已暂停自动重发，请手动选择重试或跳过）";
+                sqlx::query(
+                    "UPDATE job_steps
+                     SET status = 'unknown_outcome', last_error = ?, updated_at = ?
+                     WHERE job_id = ? AND status = 'running'",
+                )
+                .bind(reason)
+                .bind(&now)
+                .bind(&jid)
+                .execute(&pool)
+                .await?;
+
+                sqlx::query(
+                    "UPDATE jobs
+                     SET status = 'unknown_outcome', lease_until = NULL,
+                         current_step = '存在结果未知的 AI 请求，待人工确认重试或跳过',
+                         last_error = ?, updated_at = ?
+                     WHERE id = ?",
+                )
+                .bind(reason)
+                .bind(&now)
+                .bind(&jid)
+                .execute(&pool)
+                .await?;
+            } else {
+                sqlx::query(
+                    "UPDATE jobs
+                     SET status = 'pending', lease_until = NULL, updated_at = ?
+                     WHERE id = ?",
+                )
+                .bind(&now)
+                .bind(&jid)
+                .execute(&pool)
+                .await?;
+            }
+            recovered += 1;
+        }
+
+        Ok(recovered)
+    }
+
+    /// 人工处理 `unknown_outcome`（请求结果未知）子步骤：支持 `retry`（重新执行）或 `skip`（跳过该步）。
+    pub async fn resolve_unknown_outcome_step(
+        &self,
+        project_id: &str,
+        job_id: &str,
+        step_id: &str,
+        action: &str,
+    ) -> ManjuResult<JobSummary> {
+        let next_step_status = match action {
+            "retry" => "pending",
+            "skip" => "skipped",
+            other => {
+                return Err(ManjuError::Validation(format!(
+                    "不支持的未知结果处理动作：{other}（仅支持 retry 或 skip）"
+                )));
+            }
+        };
+
+        let pool = self.get_project_pool_for_id(project_id).await?;
+        let now = now_utc_iso();
+        let res = sqlx::query(
+            "UPDATE job_steps SET status = ?, last_error = NULL, updated_at = ?
+             WHERE id = ? AND job_id = ? AND status = 'unknown_outcome'",
         )
+        .bind(next_step_status)
         .bind(&now)
+        .bind(step_id)
+        .bind(job_id)
         .execute(&pool)
         .await?;
 
-        Ok(res.rows_affected() as i64)
+        if res.rows_affected() == 0 {
+            return Err(ManjuError::Validation(
+                "指定子步骤不存在或不处于 unknown_outcome 状态".to_string(),
+            ));
+        }
+
+        let remaining_unknown: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM job_steps WHERE job_id = ? AND status = 'unknown_outcome'",
+        )
+        .bind(job_id)
+        .fetch_one(&pool)
+        .await?;
+
+        if remaining_unknown == 0 {
+            sqlx::query(
+                "UPDATE jobs
+                 SET status = 'pending', current_step = '已确认未知步骤，待继续执行', last_error = NULL, updated_at = ?
+                 WHERE id = ? AND status = 'unknown_outcome'",
+            )
+            .bind(&now)
+            .bind(job_id)
+            .execute(&pool)
+            .await?;
+        }
+
+        self.get_job_summary(project_id, job_id).await
     }
 
     /// 创建持久化章节分析任务（每章独立 job_step），带幂等键防重复提交。
@@ -286,9 +388,22 @@ impl ManjuCore {
                 .try_get::<Option<String>, _>("target_ref")?
                 .unwrap_or_default();
 
-            if status == "completed" {
+            if status == "completed" || status == "skipped" {
                 completed_count += 1;
                 continue;
+            }
+            if status == "unknown_outcome" {
+                // Never silently resend an uncertain request!
+                let ts_u = now_utc_iso();
+                sqlx::query(
+                    "UPDATE jobs SET status = 'unknown_outcome', lease_until = NULL, current_step = '存在结果未知步骤，请先人工确认重试或跳过', updated_at = ? WHERE id = ?",
+                )
+                .bind(&ts_u)
+                .bind(job_id)
+                .execute(&pool)
+                .await?;
+                self.job_controls().cleanup_job(job_id).await;
+                return self.get_job_summary(project_id, job_id).await;
             }
 
             if cancel.is_cancelled() {
@@ -503,7 +618,7 @@ impl ManjuCore {
         let now = now_utc_iso();
         sqlx::query(
             "UPDATE job_steps SET status = 'pending', last_error = NULL, updated_at = ?
-             WHERE job_id = ? AND status IN ('failed', 'cancelled')",
+             WHERE job_id = ? AND status IN ('failed', 'cancelled', 'unknown_outcome')",
         )
         .bind(&now)
         .bind(job_id)

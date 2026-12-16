@@ -396,6 +396,18 @@ export const ipc = {
   jobRetry: (projectId: string, jobId: string): Promise<JobSummary> =>
     callCommand("job_retry", { projectId, jobId }, JobSummarySchema),
 
+  jobResolveUnknownStep: (
+    projectId: string,
+    jobId: string,
+    stepId: string,
+    action: "retry" | "skip"
+  ): Promise<JobSummary> =>
+    callCommand(
+      "job_resolve_unknown_step",
+      { projectId, jobId, stepId, action },
+      JobSummarySchema
+    ),
+
   jobStepsList: (projectId: string, jobId: string): Promise<JobStepDto[]> =>
     callCommand("job_steps_list", { projectId, jobId }, z.array(JobStepDtoSchema)),
 

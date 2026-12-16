@@ -85,6 +85,24 @@ pub async fn job_pause(
 }
 
 #[tauri::command]
+pub async fn job_resolve_unknown_step(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    job_id: String,
+    step_id: String,
+    action: String,
+) -> Result<JobSummary, AppErrorDto> {
+    let res = state
+        .core
+        .resolve_unknown_outcome_step(&project_id, &job_id, &step_id, &action)
+        .await
+        .map_err(|e| e.to_dto())?;
+    let _ = app.emit("job:status_changed", &job_id);
+    Ok(res)
+}
+
+#[tauri::command]
 pub async fn job_cancel(
     app: AppHandle,
     state: State<'_, AppState>,
