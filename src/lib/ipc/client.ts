@@ -139,6 +139,9 @@ export const ipc = {
   appBootstrap: (): Promise<AppBootstrapInfo> =>
     callCommand("app_bootstrap", undefined, AppBootstrapInfoSchema),
 
+  appSetOnboardingCompleted: (completed: boolean): Promise<boolean> =>
+    callCommand("app_set_onboarding_completed", { completed }, z.boolean()),
+
   privacyPolicyGet: (): Promise<PrivacyMode> =>
     callCommand("privacy_policy_get", undefined, PrivacyModeSchema),
 

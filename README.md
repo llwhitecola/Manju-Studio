@@ -44,6 +44,9 @@ Manju Studio 将用户导入的 **TXT / EPUB / DOCX** 长篇小说（10 万～50
 - [docs/AI_PIPELINE.md](./docs/AI_PIPELINE.md) — AI Provider 接口、模型路由、四层分析、RAG Context Builder 与持久化调度
 - [docs/DEVELOPMENT_PLAN.md](./docs/DEVELOPMENT_PLAN.md) — V0.1～V1.0 分阶段开发任务书与进度追踪
 - [docs/TEST_PLAN.md](./docs/TEST_PLAN.md) — 单元测试、集成测试、契约测试、性能基准与 Windows 实机验收计划
+- [docs/USER_MANUAL.md](./docs/USER_MANUAL.md) — V1.0 用户使用手册
+- [CHANGELOG.md](./CHANGELOG.md) — V0.1～V1.0 更新日志
+- [docs/KNOWN_ISSUES.md](./docs/KNOWN_ISSUES.md) — 已知问题与 V1.0 范围说明
 
 ---
 
@@ -60,6 +63,9 @@ Manju Studio 将用户导入的 **TXT / EPUB / DOCX** 长篇小说（10 万～50
 ## 开发与验证命令
 
 ```powershell
+# 构建 Windows x64 NSIS 安装包
+npm run tauri build
+
 # 启动 Tauri 2 Windows 开发模式
 npm run tauri dev
 
@@ -87,4 +93,4 @@ npm run build
 - [x] **Stage 5（V0.5）**：影视化改编规划引擎（基于已确认小说圣经生成改编总纲与原著保留/调整/删并依据 `adaptation_changes`、多版本修订对比防覆盖、单/多季规划 `seasons`、分集大纲与剧情节点 `episodes`/`episode_beats`、人工编辑/调序/确认页面）已完成并通过测试。
 - [x] **Stage 6（V0.6）**：防剧透 Context Builder、精细时长估算器（对白/旁白/动作/转场/停顿，60～180s 告警与拆集建议）、全集/单场景重生成多版本保护（绝不覆盖旧版）、已批准版本连续性快照、前集修改联动后续集 `needs_revalidation` 标记及多版本剧本编辑器（撤销/恢复/对比）已完成，并通过连续 5 集剧本衔接测试。
 - [x] **Stage 7（V0.7）**：12 维 AI 质量审核引擎（确定性时长检查 + AI 深度一致性审核、4 级严重度、严禁自动改已确认剧本）、多格式导出（TXT / Markdown / `docx-rs` 中文排版 DOCX / JSON，支持单集/多集/全季/小说圣经）与基于 SQLite `VACUUM INTO` 的无密钥 WAL 一致性备份恢复已完成并通过全量测试。
-- [ ] **Stage 8（V1.0）**：Windows NSIS 安装包、首次启动向导与稳定性全量验收。
+- [x] **Stage 8（V1.0）**：版本号升级至 `1.0.0`、首次启动向导与软件设置诊断页、离线无模型与 Ollama 断连容错稳定性测试、用户使用手册/更新日志/已知问题文档及 Windows x64 NSIS 安装包构建全部完成。

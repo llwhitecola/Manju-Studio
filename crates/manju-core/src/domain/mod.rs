@@ -227,4 +227,5 @@ pub struct AppBootstrapInfo {
     pub active_project_count: i64,
     pub archived_project_count: i64,
     pub model_profile_count: i64,
+    pub onboarding_completed: bool,
 }

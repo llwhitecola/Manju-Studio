@@ -36,6 +36,7 @@ pub fn run() {
             app_cmds::privacy_policy_get,
             app_cmds::privacy_policy_update,
             app_cmds::model_profile_list,
+            app_cmds::app_set_onboarding_completed,
             project_cmds::project_list,
             project_cmds::project_create,
             project_cmds::project_get,

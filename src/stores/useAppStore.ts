@@ -25,7 +25,8 @@ export type NavPage =
   | "review"
   | "export"
   | "models"
-  | "tasks";
+  | "tasks"
+  | "settings";
 
 export interface ReaderJumpTarget {
   chapterId: string;

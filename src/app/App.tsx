@@ -14,6 +14,7 @@ import {
   FolderKanban,
   LayoutDashboard,
   Plus,
+  Settings,
   Settings2,
   ShieldAlert,
   X,
@@ -33,6 +34,8 @@ import { ProjectSettingsPage } from "@/features/projects/ProjectSettingsPage";
 import { NovelReaderPage } from "@/features/reader/NovelReaderPage";
 import { QualityReviewPage } from "@/features/review/QualityReviewPage";
 import { ScriptEditorPage } from "@/features/script-editor/ScriptEditorPage";
+import { FirstRunWizardModal } from "@/features/settings/FirstRunWizardModal";
+import { SettingsPage } from "@/features/settings/SettingsPage";
 import { TaskCenterPage } from "@/features/tasks/TaskCenterPage";
 import { ipc } from "@/lib/ipc/client";
 import { PRIVACY_LABELS } from "@/lib/ipc/types";
@@ -52,6 +55,7 @@ const NAV_ITEMS: Array<{ id: NavPage; label: string; icon: typeof LayoutDashboar
   { id: "export", label: "导出与备份", icon: Download },
   { id: "models", label: "模型管理", icon: Cpu },
   { id: "tasks", label: "AI 任务中心", icon: Activity },
+  { id: "settings", label: "软件设置", icon: Settings },
 ];
 
 export function App() {
@@ -68,6 +72,13 @@ export function App() {
   const refreshProjects = useAppStore((s) => s.refreshProjects);
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [wizardOpen, setWizardOpen] = useState(false);
+
+  useEffect(() => {
+    if (bootstrap && !bootstrap.onboardingCompleted) {
+      setWizardOpen(true);
+    }
+  }, [bootstrap]);
 
   useEffect(() => {
     void initializeApp();
@@ -151,7 +162,7 @@ export function App() {
           </nav>
 
           <div className="mt-auto rounded-md border border-border bg-background/50 p-3 text-[11px] text-muted-foreground space-y-1">
-            <div className="font-medium text-foreground">Stage 1 · V{bootstrap?.appVersion ?? "0.1.0"}</div>
+            <div className="font-medium text-foreground">Manju Studio · V{bootstrap?.appVersion ?? "1.0.0"}</div>
             <div>SQLite WAL + 外键已启用</div>
             <div className="truncate font-mono" title={bootstrap?.dataRoot}>
               {bootstrap?.dataRoot ?? "正在连接 Rust 后端..."}
@@ -196,6 +207,9 @@ export function App() {
               {activePage === "export" && <ExportCenterPage />}
               {activePage === "models" && <ModelSettingsPage />}
               {activePage === "tasks" && <TaskCenterPage />}
+              {activePage === "settings" && (
+                <SettingsPage onOpenWizard={() => setWizardOpen(true)} />
+              )}
             </div>
           )}
         </main>
@@ -223,6 +237,7 @@ export function App() {
       </footer>
 
       <CreateProjectModal open={createOpen} onClose={() => setCreateOpen(false)} />
+      <FirstRunWizardModal open={wizardOpen} onClose={() => setWizardOpen(false)} />
     </div>
   );
 }

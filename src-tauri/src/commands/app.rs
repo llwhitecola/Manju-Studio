@@ -35,3 +35,15 @@ pub async fn model_profile_list(
         .await
         .map_err(|e| e.to_dto())
 }
+
+#[tauri::command]
+pub async fn app_set_onboarding_completed(
+    state: State<'_, AppState>,
+    completed: bool,
+) -> Result<bool, AppErrorDto> {
+    state
+        .core
+        .set_onboarding_completed(completed)
+        .await
+        .map_err(|e| e.to_dto())
+}

@@ -160,6 +160,16 @@ impl ManjuCore {
                 .fetch_one(&self.app_pool)
                 .await?;
 
+        let onboarding_raw: Option<String> = sqlx::query_scalar(
+            "SELECT value_json FROM app_settings WHERE key = 'onboarding_completed'",
+        )
+        .fetch_optional(&self.app_pool)
+        .await?;
+        let onboarding_completed = onboarding_raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<bool>(s).ok())
+            .unwrap_or(false);
+
         Ok(AppBootstrapInfo {
             app_version: APP_VERSION.to_string(),
             data_root: self.data_root.to_string_lossy().to_string(),
@@ -170,7 +180,22 @@ impl ManjuCore {
             active_project_count,
             archived_project_count,
             model_profile_count,
+            onboarding_completed,
         })
+    }
+
+    pub async fn set_onboarding_completed(&self, completed: bool) -> ManjuResult<bool> {
+        let now = now_utc_iso();
+        let val = if completed { "true" } else { "false" };
+        sqlx::query(
+            "INSERT INTO app_settings (key, value_json, updated_at) VALUES ('onboarding_completed', ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+        )
+        .bind(val)
+        .bind(&now)
+        .execute(&self.app_pool)
+        .await?;
+        Ok(completed)
     }
 
     pub async fn get_privacy_mode(&self) -> ManjuResult<PrivacyMode> {

@@ -16,7 +16,7 @@
 | **Stage 5** | V0.5 | 影视化改编与分集大纲 | 改编总纲、保留/删改依据追溯、季度规划、分集大纲、改编模式配置、版本对比与人工审核确认 | ✅ 已完成 |
 | **Stage 6** | V0.6 | 分集剧本生成与编辑器 | Context Builder（防剧透）、60～180s 漫剧剧本生成、精细时长估算、拖拽排序/局部重生成/版本对比/撤销恢复、前集修改联动待校验 | ✅ 已完成 |
 | **Stage 7** | V0.7 | 质量审核与导出备份 | 12 维 AI 质量审核（Critical/High/Medium/Low）、TXT / Markdown / DOCX / JSON 导出、WAL 一致性备份与恢复 | ✅ 已完成 |
-| **Stage 8** | V1.0 | Windows 发布与稳定性 | NSIS 安装包（WebView2 离线/在线策略）、软件图标、首次启动与模型向导、升级迁移、本地隔离与 50 万字压力验收 | ⏳ 下一阶段 |
+| **Stage 8** | V1.0 | Windows 发布与稳定性 | NSIS 安装包（WebView2 离线/在线策略）、软件图标、首次启动与模型向导、升级迁移、本地隔离与 50 万字压力验收 | ✅ 已完成 |
 
 ---
 
@@ -41,6 +41,7 @@
 
 ## 阶段变更日志
 
+- **2026-12-16（Stage 8 / V1.0 正式发布）**：升级版本至 `1.0.0`；新增首次启动向导（`FirstRunWizardModal`）与软件设置诊断页（`SettingsPage`）；完成离线无模型全链路与 Ollama 断连容错稳定性测试；编写 `docs/USER_MANUAL.md`、`CHANGELOG.md`、`docs/KNOWN_ISSUES.md`；在 Windows x64 环境构建并验证 NSIS 安装程序（`Manju Studio_1.0.0_x64-setup.exe`），全部 17 项 Rust 集成测试与前端质量门槛检查均通过。
 - **2026-12-16（Stage 7 / V0.7）**：完成 12 维 AI 质量审核引擎（`crates/manju-core/src/review/`）、多格式导出（TXT/Markdown/中文 `Microsoft YaHei` 排版 DOCX/JSON）与基于 SQLite `VACUUM INTO` 的 WAL 一致性项目备份包（严格不含密钥/app.db）及 SHA-256 校验恢复；新增质量审核页与导出备份中心页；通过全部 16 项 Rust 集成测试与前端质量门槛检查。
 - **2026-12-16（Stage 6 / V0.6）**：完成 `crates/manju-core/src/script/`（防剧透 Context Builder、精细时长估算、全集与单场景重生成多版本控制、连续性快照生成与前集修改触发后续集 `needs_revalidation`）及多版本分集剧本编辑器（撤销/恢复、版本对比、场景编辑与重排）；通过连续 5 集剧本衔接、防剧透与版本防覆盖自动化测试及全量质量门槛检查。
 - **2026-12-16（Stage 5 / V0.5）**：完成影视化改编引擎（`crates/manju-core/src/adaptation/`），支持基于已确认小说圣经生成多版本改编总纲、原著保留/删并依据章节关联、单/多季规划与分集大纲/剧情节点；新增改编规划三标签页工作区（总纲版本切换与审核、季度管理、分集大纲调序与确认）；全部 Rust 与前端质量门槛检查通过。

@@ -129,6 +129,7 @@ export const AppBootstrapInfoSchema = z.object({
   activeProjectCount: z.number(),
   archivedProjectCount: z.number(),
   modelProfileCount: z.number(),
+  onboardingCompleted: z.boolean(),
 });
 export type AppBootstrapInfo = z.infer<typeof AppBootstrapInfoSchema>;
 
