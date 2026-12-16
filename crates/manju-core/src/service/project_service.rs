@@ -268,7 +268,13 @@ impl ManjuCore {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| format!("%{s}%"));
+            .map(|s| {
+                let escaped = s
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_");
+                format!("%{escaped}%")
+            });
 
         let status_filter = query.status.map(|s| s.as_str().to_string());
 
@@ -278,7 +284,7 @@ impl ManjuCore {
                     created_at, updated_at
              FROM project_registry
              WHERE (?1 IS NULL OR status = ?1)
-               AND (?2 IS NULL OR name LIKE ?2 OR description LIKE ?2 OR source_title LIKE ?2)
+               AND (?2 IS NULL OR name LIKE ?2 ESCAPE '\\' OR description LIKE ?2 ESCAPE '\\' OR source_title LIKE ?2 ESCAPE '\\')
              ORDER BY updated_at DESC",
         )
         .bind(status_filter)

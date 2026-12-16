@@ -123,7 +123,9 @@ impl ManjuCore {
                         "adaptationPlans": plans,
                         "reviewIssues": issues,
                     });
-                    std::fs::write(&out_path, serde_json::to_vec_pretty(&payload).unwrap())?;
+                    let json_bytes = serde_json::to_vec_pretty(&payload)
+                        .map_err(|e| ManjuError::Internal(e.to_string()))?;
+                    std::fs::write(&out_path, json_bytes)?;
                 }
                 ExportFormat::Txt | ExportFormat::Markdown => {
                     let mut text = format!("# {} — 小说圣经与审核总表\n\n", project.name);
@@ -251,7 +253,9 @@ impl ManjuCore {
                     })
                     .collect();
                 let payload = json!({ "project": proj_name, "episodes": data });
-                std::fs::write(&out_path, serde_json::to_vec_pretty(&payload).unwrap())?;
+                let json_bytes = serde_json::to_vec_pretty(&payload)
+                    .map_err(|e| ManjuError::Internal(e.to_string()))?;
+                std::fs::write(&out_path, json_bytes)?;
             }
             ExportFormat::Txt => {
                 let txt = render_scripts_txt(&proj_name, &bundles);

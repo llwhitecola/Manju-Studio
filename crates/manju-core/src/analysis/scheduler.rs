@@ -29,7 +29,7 @@ use crate::service::ManjuCore;
 pub struct JobControlRegistry {
     cancel_tokens: RwLock<HashMap<String, CancellationToken>>,
     pause_flags: RwLock<HashMap<String, bool>>,
-    model_semaphores: RwLock<HashMap<String, Arc<Semaphore>>>,
+    model_semaphores: RwLock<HashMap<String, (usize, Arc<Semaphore>)>>,
 }
 
 impl JobControlRegistry {
@@ -73,10 +73,16 @@ impl JobControlRegistry {
         profile_id: &str,
         max_concurrency: usize,
     ) -> Arc<Semaphore> {
+        let permits = max_concurrency.max(1);
         let mut map = self.model_semaphores.write().await;
-        map.entry(profile_id.to_string())
-            .or_insert_with(|| Arc::new(Semaphore::new(max_concurrency.max(1))))
-            .clone()
+        if let Some((cached_permits, sem)) = map.get(profile_id)
+            && *cached_permits == permits
+        {
+            return sem.clone();
+        }
+        let sem = Arc::new(Semaphore::new(permits));
+        map.insert(profile_id.to_string(), (permits, sem.clone()));
+        sem
     }
 }
 
