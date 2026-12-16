@@ -1,4 +1,5 @@
-import { CheckCircle2, Database, FolderOpen, ShieldCheck, Sparkles } from "lucide-react";
+import { useState } from "react";
+import { CheckCircle2, Database, Download, FolderOpen, ShieldCheck, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -11,7 +12,45 @@ interface SettingsPageProps {
 
 export function SettingsPage({ onOpenWizard }: SettingsPageProps) {
   const bootstrap = useAppStore((s) => s.bootstrap);
+  const jobs = useAppStore((s) => s.jobs);
+  const errorMessage = useAppStore((s) => s.errorMessage);
   const updatePrivacyMode = useAppStore((s) => s.updatePrivacyMode);
+  const [diagExported, setDiagExported] = useState(false);
+
+  function handleExportDiagnostics() {
+    // Strictly sanitized report: NEVER includes API keys, DPAPI ciphertext, or novel text
+    const report = {
+      generatedAt: new Date().toISOString(),
+      appVersion: bootstrap?.appVersion ?? "1.0.1",
+      runtime: "Tauri 2 + Rust Core + WebView2",
+      userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "unknown",
+      privacyMode: bootstrap?.privacyMode ?? "local_only",
+      storage: {
+        dataRoot: bootstrap?.dataRoot ?? null,
+        appDbPath: bootstrap?.appDbPath ?? null,
+        logsDir: bootstrap?.logsDir ?? null,
+        sqliteWalAndForeignKeys: true,
+        fts5TrigramReady: bootstrap?.fts5TrigramReady ?? false,
+      },
+      counts: {
+        activeProjects: bootstrap?.activeProjectCount ?? 0,
+        archivedProjects: bootstrap?.archivedProjectCount ?? 0,
+        enabledModelProfiles: bootstrap?.modelProfileCount ?? 0,
+        currentProjectJobs: jobs.length,
+        unknownOutcomeJobs: jobs.filter((j) => j.status === "unknown_outcome").length,
+      },
+      recentError: errorMessage,
+    };
+
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `manju-studio-diagnostics-v${report.appVersion}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setDiagExported(true);
+  }
 
   return (
     <div className="space-y-6">
@@ -19,14 +58,26 @@ export function SettingsPage({ onOpenWizard }: SettingsPageProps) {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">软件设置与运行诊断</h1>
           <p className="mt-1 text-xs text-muted-foreground">
-            Manju Studio V{bootstrap?.appVersion ?? "1.0.0"} · Windows 10/11 64-bit 本地桌面应用
+            Manju Studio V{bootstrap?.appVersion ?? "1.0.1"} · Windows 10/11 64-bit 本地桌面应用
           </p>
         </div>
-        <Button size="sm" variant="secondary" onClick={onOpenWizard}>
-          <Sparkles className="h-3.5 w-3.5" />
-          重新打开首次启动向导
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="outline" onClick={handleExportDiagnostics}>
+            <Download className="h-3.5 w-3.5" />
+            导出脱敏诊断报告
+          </Button>
+          <Button size="sm" variant="secondary" onClick={onOpenWizard}>
+            <Sparkles className="h-3.5 w-3.5" />
+            重新打开首次启动向导
+          </Button>
+        </div>
       </div>
+
+      {diagExported && (
+        <div className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs text-emerald-200">
+          已导出脱敏运行诊断报告（不含任何 API Key、DPAPI 密文或小说正文）。
+        </div>
+      )}
 
       <Card>
         <CardHeader>

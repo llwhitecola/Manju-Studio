@@ -16,7 +16,7 @@ async fn test_offline_no_model_workflow_and_ollama_down_resilience() {
     // 1. Onboarding starts false, persists true
     let b0 = core.bootstrap_info().await.unwrap();
     assert!(!b0.onboarding_completed);
-    assert_eq!(b0.app_version, "1.0.0");
+    assert_eq!(b0.app_version, env!("CARGO_PKG_VERSION"));
     core.set_onboarding_completed(true).await.unwrap();
     let b1 = core.bootstrap_info().await.unwrap();
     assert!(b1.onboarding_completed);

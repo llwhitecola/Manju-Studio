@@ -1,5 +1,20 @@
 # 更新日志（CHANGELOG）
 
+## V1.0.1（2026-12-16）— 稳定性加固与自动化交付版
+- **CI 与测试基建（P0）**：
+  - 新增 Windows Server x64 GitHub Actions 自动化 CI（`.github/workflows/ci.yml`），覆盖 Rust `fmt`/`check`/`clippy`/`test`、前端 `typecheck`/`vitest`/`playwright` 及独立 NSIS 安装包构建任务。
+  - 修复 V1.0.0 GitHub Release 发布说明中的 SHA-256 占位符与字符转义问题，新增跨 `Cargo.toml`/`package.json`/`tauri.conf.json` 版本一致性自动化校验测试。
+  - 补齐 Playwright 浏览器端到端测试套件（Mock IPC，覆盖首次启动向导、项目创建切换、导入预览、阅读检索、模型管理、圣经审核跳转、剧本编辑与多版本对比、质量审核、导出与备份恢复 10 大流程）。
+- **核心业务与数据可靠性（P1）**：
+  - 新增 L1（1 万字）～L4（50 万字）长篇小说导入与 FTS5/LIKE 检索压力测试与性能基准记录（`docs/BENCHMARKS.md`），覆盖 UTF-8 BOM、GBK/GB18030、特殊/重复章节名、无标题连续文本及损坏文件零残留验证。
+  - 加固 AI 分析人物消歧（防止同名不同身份误合并）、身份/状态演进快照记录与 `evidence_links` 去重核验。
+  - 全面保护小说圣经 6 大实体（人物、关系、势力、世界观、时间线、伏笔）的已确认（`approved`/`modified`）记录，重跑冲突仅写入 `entity_revisions` 建议而不静默覆盖，并验证 `ON DELETE RESTRICT` 原文段落保护。
+  - 修复 `ContextBuilder` 前集连续性快照未注入 `open_threads_json` 且未精确绑定 `approved_script_version_id` 的缺陷，并通过连续 10 集防剧透与衔接回归测试。
+  - 新增数据库前向迁移 `0003_job_unknown_outcome.sql`，异常退出导致在途 AI 请求结果未知时标记为 `unknown_outcome`，阻止静默重发造成重复计费，并在任务中心支持人工确认重跑或跳过。
+  - 加固 Provider URL 守卫（IPv4/IPv6/localhost/非法协议/307 重定向）与备份恢复 SHA-256 篡改拦截、Windows 数据目录可写性校验与 V1.0.0→V1.0.1 升级兼容测试。
+- **体验与运行诊断（P2）**：
+  - 任务中心新增总步骤/成功/失败/结果未知/剩余计数展示与 `unknown_outcome` 交互按钮；软件设置页新增一键导出脱敏运行诊断报告（`.json`）。
+
 ## V1.0.0（2026-12-16）— 正式发布版
 - **Stage 8（Windows 发布与稳定性）**：
   - 升级版本号至 `1.0.0`，配置 Windows x64 NSIS 安装程序（简体中文向导、`currentUser` 安装模式、WebView2 Runtime 策略）。
