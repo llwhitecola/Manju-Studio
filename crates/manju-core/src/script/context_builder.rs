@@ -159,13 +159,15 @@ pub async fn build_episode_context_pack(
         fs_block.push_str(&format!("- {t}：{d}\n"));
     }
 
-    // 5. Preceding Episode Continuity Snapshots (episode_number < ep_num)
+    // 5. Preceding Episode Continuity Snapshots (episode_number < ep_num, bound to approved version)
     let prev_snaps = sqlx::query(
         "SELECT e.episode_number, e.title, e.ending_hook, cs.character_states_json, cs.open_threads_json
          FROM episodes e
-         LEFT JOIN continuity_snapshots cs ON cs.episode_id = e.id
+         LEFT JOIN continuity_snapshots cs
+           ON cs.episode_id = e.id
+          AND (e.approved_script_version_id IS NULL OR cs.script_version_id = e.approved_script_version_id)
          WHERE e.season_id = ? AND e.episode_number < ?
-         ORDER BY e.episode_number DESC
+         ORDER BY e.episode_number DESC, cs.created_at DESC
          LIMIT 3",
     )
     .bind(&season_id)
@@ -179,8 +181,10 @@ pub async fn build_episode_context_pack(
         let t: String = r.try_get("title")?;
         let hook: String = r.try_get("ending_hook")?;
         let cstate: Option<String> = r.try_get("character_states_json")?;
+        let threads: Option<String> = r.try_get("open_threads_json")?;
         continuity_block.push_str(&format!(
-            "- EP{num:03}《{t}》结尾悬念：{hook} | 人物状态：{}\n",
+            "- EP{num:03}《{t}》大纲悬念：{hook} | 剧本遗留线索：{} | 人物状态：{}\n",
+            threads.as_deref().unwrap_or("无"),
             cstate.as_deref().unwrap_or("延续上集")
         ));
     }
