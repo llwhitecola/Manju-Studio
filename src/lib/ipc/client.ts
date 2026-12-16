@@ -204,16 +204,34 @@ export const ipc = {
     callCommand("project_list", { query: query ?? null }, z.array(ProjectSummarySchema)),
 
   projectCreate: (input: CreateProjectInput): Promise<ProjectDetail> => {
-    const validated = CreateProjectInputSchema.parse(input);
-    return callCommand("project_create", { input: validated }, ProjectDetailSchema);
+    const parsed = CreateProjectInputSchema.safeParse(input);
+    if (!parsed.success) {
+      return Promise.reject(
+        new IpcError({
+          code: "VALIDATION_ERROR",
+          message: parsed.error.issues[0]?.message ?? "项目参数校验失败",
+          retryable: false,
+        })
+      );
+    }
+    return callCommand("project_create", { input: parsed.data }, ProjectDetailSchema);
   },
 
   projectGet: (id: string): Promise<ProjectDetail> =>
     callCommand("project_get", { id }, ProjectDetailSchema),
 
   projectUpdate: (input: UpdateProjectInput): Promise<ProjectDetail> => {
-    const validated = UpdateProjectInputSchema.parse(input);
-    return callCommand("project_update", { input: validated }, ProjectDetailSchema);
+    const parsed = UpdateProjectInputSchema.safeParse(input);
+    if (!parsed.success) {
+      return Promise.reject(
+        new IpcError({
+          code: "VALIDATION_ERROR",
+          message: parsed.error.issues[0]?.message ?? "项目更新参数校验失败",
+          retryable: false,
+        })
+      );
+    }
+    return callCommand("project_update", { input: parsed.data }, ProjectDetailSchema);
   },
 
   projectArchive: (id: string, archived: boolean): Promise<ProjectDetail> =>

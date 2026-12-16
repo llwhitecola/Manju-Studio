@@ -17,6 +17,29 @@ export default defineConfig({
       ignored: ["**/src-tauri/**", "**/crates/**"],
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules")) {
+            if (id.includes("react-dom") || id.includes("react/") || id.includes("zustand")) {
+              return "react-vendor";
+            }
+            if (id.includes("lucide-react")) {
+              return "icons-vendor";
+            }
+            if (id.includes("zod")) {
+              return "zod-vendor";
+            }
+            if (id.includes("@tauri-apps")) {
+              return "tauri-vendor";
+            }
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   test: {
     environment: "jsdom",
     globals: true,

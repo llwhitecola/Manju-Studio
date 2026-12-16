@@ -420,11 +420,41 @@ fn parent_zip_dir(path: &str) -> String {
     }
 }
 
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((h << 4) | l);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn join_zip_path(dir: &str, rel: &str) -> String {
+    let no_frag = rel.split('#').next().unwrap_or(rel);
+    let decoded = percent_decode_utf8(no_frag);
     let raw = if dir.is_empty() {
-        rel.to_string()
+        decoded
     } else {
-        format!("{dir}/{rel}")
+        format!("{dir}/{decoded}")
     };
     let mut stack: Vec<&str> = Vec::new();
     for seg in raw.split('/') {

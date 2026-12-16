@@ -48,7 +48,7 @@ export function SettingsPage({ onOpenWizard }: SettingsPageProps) {
     a.href = url;
     a.download = `manju-studio-diagnostics-v${report.appVersion}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
     setDiagExported(true);
   }
 

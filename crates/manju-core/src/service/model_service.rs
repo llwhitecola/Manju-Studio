@@ -133,10 +133,12 @@ impl ManjuCore {
             None
         };
 
+        // Stage new DPAPI secret without deleting the old one until DB commit succeeds
+        let mut newly_created_ref: Option<String> = None;
+        let mut old_ref_to_delete_after_commit: Option<String> = None;
+
         let new_key_ref: Option<String> = if input.clear_api_key {
-            if let Some(old) = existing_key_ref.as_deref() {
-                let _ = self.secret_store().delete_secret(old);
-            }
+            old_ref_to_delete_after_commit = existing_key_ref.clone();
             None
         } else if let Some(new_key) = input
             .api_key
@@ -144,89 +146,104 @@ impl ManjuCore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            Some(
-                self.secret_store()
-                    .replace_secret(existing_key_ref.as_deref(), new_key)?,
-            )
+            let created = self.secret_store().store_secret(new_key)?;
+            newly_created_ref = Some(created.clone());
+            old_ref_to_delete_after_commit = existing_key_ref.clone();
+            Some(created)
         } else {
             existing_key_ref
         };
 
         let mut tx = self.app_pool().begin().await?;
 
-        if input.is_default {
-            sqlx::query("UPDATE model_profiles SET is_default = 0 WHERE id != ?")
+        let db_res: ManjuResult<()> = async {
+            if input.is_default {
+                sqlx::query("UPDATE model_profiles SET is_default = 0 WHERE id != ?")
+                    .bind(&profile_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+
+            if existing_id.is_some() {
+                let res = sqlx::query(
+                    "UPDATE model_profiles
+                     SET name = ?, provider_type = ?, base_url = ?, api_path = ?, model_name = ?,
+                         api_key_reference = ?, is_local = ?, context_length = ?, max_output_tokens = ?,
+                         temperature = ?, timeout_secs = ?, max_concurrency = ?, capabilities_json = ?,
+                         is_default = ?, enabled = ?, config_revision = config_revision + 1, updated_at = ?
+                     WHERE id = ?",
+                )
+                .bind(name)
+                .bind(input.provider_type.as_str())
+                .bind(&base_url)
+                .bind(&api_path)
+                .bind(model_name)
+                .bind(&new_key_ref)
+                .bind(if is_loopback { 1_i64 } else { 0_i64 })
+                .bind(input.context_length)
+                .bind(input.max_output_tokens)
+                .bind(input.temperature)
+                .bind(input.timeout_secs)
+                .bind(input.max_concurrency)
+                .bind(&caps_json)
+                .bind(if input.is_default { 1_i64 } else { 0_i64 })
+                .bind(if input.enabled { 1_i64 } else { 0_i64 })
+                .bind(&now)
                 .bind(&profile_id)
                 .execute(&mut *tx)
                 .await?;
-        }
 
-        if existing_id.is_some() {
-            let res = sqlx::query(
-                "UPDATE model_profiles
-                 SET name = ?, provider_type = ?, base_url = ?, api_path = ?, model_name = ?,
-                     api_key_reference = ?, is_local = ?, context_length = ?, max_output_tokens = ?,
-                     temperature = ?, timeout_secs = ?, max_concurrency = ?, capabilities_json = ?,
-                     is_default = ?, enabled = ?, config_revision = config_revision + 1, updated_at = ?
-                 WHERE id = ?",
-            )
-            .bind(name)
-            .bind(input.provider_type.as_str())
-            .bind(&base_url)
-            .bind(&api_path)
-            .bind(model_name)
-            .bind(&new_key_ref)
-            .bind(if is_loopback { 1_i64 } else { 0_i64 })
-            .bind(input.context_length)
-            .bind(input.max_output_tokens)
-            .bind(input.temperature)
-            .bind(input.timeout_secs)
-            .bind(input.max_concurrency)
-            .bind(&caps_json)
-            .bind(if input.is_default { 1_i64 } else { 0_i64 })
-            .bind(if input.enabled { 1_i64 } else { 0_i64 })
-            .bind(&now)
-            .bind(&profile_id)
-            .execute(&mut *tx)
-            .await?;
-
-            if res.rows_affected() == 0 {
-                return Err(ManjuError::NotFound(format!(
-                    "模型配置 {profile_id} 不存在"
-                )));
+                if res.rows_affected() == 0 {
+                    return Err(ManjuError::NotFound(format!(
+                        "模型配置 {profile_id} 不存在"
+                    )));
+                }
+            } else {
+                sqlx::query(
+                    "INSERT INTO model_profiles (
+                        id, name, provider_type, base_url, api_path, model_name, api_key_reference,
+                        is_local, context_length, max_output_tokens, temperature, timeout_secs,
+                        max_concurrency, capabilities_json, is_default, enabled, config_revision,
+                        created_at, updated_at
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                )
+                .bind(&profile_id)
+                .bind(name)
+                .bind(input.provider_type.as_str())
+                .bind(&base_url)
+                .bind(&api_path)
+                .bind(model_name)
+                .bind(&new_key_ref)
+                .bind(if is_loopback { 1_i64 } else { 0_i64 })
+                .bind(input.context_length)
+                .bind(input.max_output_tokens)
+                .bind(input.temperature)
+                .bind(input.timeout_secs)
+                .bind(input.max_concurrency)
+                .bind(&caps_json)
+                .bind(if input.is_default { 1_i64 } else { 0_i64 })
+                .bind(if input.enabled { 1_i64 } else { 0_i64 })
+                .bind(&now)
+                .bind(&now)
+                .execute(&mut *tx)
+                .await?;
             }
-        } else {
-            sqlx::query(
-                "INSERT INTO model_profiles (
-                    id, name, provider_type, base_url, api_path, model_name, api_key_reference,
-                    is_local, context_length, max_output_tokens, temperature, timeout_secs,
-                    max_concurrency, capabilities_json, is_default, enabled, config_revision,
-                    created_at, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-            )
-            .bind(&profile_id)
-            .bind(name)
-            .bind(input.provider_type.as_str())
-            .bind(&base_url)
-            .bind(&api_path)
-            .bind(model_name)
-            .bind(&new_key_ref)
-            .bind(if is_loopback { 1_i64 } else { 0_i64 })
-            .bind(input.context_length)
-            .bind(input.max_output_tokens)
-            .bind(input.temperature)
-            .bind(input.timeout_secs)
-            .bind(input.max_concurrency)
-            .bind(&caps_json)
-            .bind(if input.is_default { 1_i64 } else { 0_i64 })
-            .bind(if input.enabled { 1_i64 } else { 0_i64 })
-            .bind(&now)
-            .bind(&now)
-            .execute(&mut *tx)
-            .await?;
+
+            tx.commit().await?;
+            Ok(())
+        }
+        .await;
+
+        if let Err(err) = db_res {
+            if let Some(ref created) = newly_created_ref {
+                let _ = self.secret_store().delete_secret(created);
+            }
+            return Err(err);
         }
 
-        tx.commit().await?;
+        if let Some(ref old_ref) = old_ref_to_delete_after_commit {
+            let _ = self.secret_store().delete_secret(old_ref);
+        }
 
         info!(
             profile_id = %profile_id,

@@ -290,18 +290,25 @@ impl ManjuCore {
                 .map_err(|e| ManjuError::Internal(e.to_string()))?;
 
             let mut tx = pool.begin().await?;
-            sqlx::query(
+            let upd = sqlx::query(
                 "UPDATE script_versions
                  SET content_json = ?, estimated_duration = ?, revision_note = COALESCE(?, revision_note), updated_at = ?
-                 WHERE id = ?",
+                 WHERE id = ? AND episode_id = ? AND is_approved = 0",
             )
             .bind(&content_json)
             .bind(report.total_secs)
             .bind(&input.revision_note)
             .bind(&now)
             .bind(&vid)
+            .bind(&input.episode_id)
             .execute(&mut *tx)
             .await?;
+
+            if upd.rows_affected() == 0 {
+                return Err(ManjuError::Conflict(
+                    "该剧本版本已批准定稿或不属于当前分集，禁止原地覆盖".to_string(),
+                ));
+            }
 
             sqlx::query("DELETE FROM scenes WHERE script_version_id = ?")
                 .bind(&vid)
@@ -356,6 +363,11 @@ impl ManjuCore {
         let ver = self
             .get_script_version(project_id, version_id, None)
             .await?;
+        if ver.episode_id != episode_id {
+            return Err(ManjuError::Validation(
+                "指定剧本版本不属于当前分集，无法批准定稿".to_string(),
+            ));
+        }
         let now = now_utc_iso();
 
         // Build continuity snapshot from approved script scenes
@@ -523,7 +535,9 @@ impl ManjuCore {
                         sb.scene_description,
                         sb.dialogues.len()
                     );
-                    let status = if sum_a == sum_b && sa.actions.len() == sb.actions.len() {
+                    let json_a = serde_json::to_value(sa).ok();
+                    let json_b = serde_json::to_value(sb).ok();
+                    let status = if json_a.is_some() && json_a == json_b {
                         "unchanged"
                     } else {
                         "modified"

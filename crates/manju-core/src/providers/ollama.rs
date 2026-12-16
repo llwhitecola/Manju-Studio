@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{ManjuError, ManjuResult};
-use crate::providers::http::{build_http_client, check_http_response};
+use crate::providers::http::check_http_response;
 use crate::providers::schema::extract_and_validate_json;
 use crate::providers::traits::AiProvider;
 use crate::providers::types::{
@@ -29,7 +29,11 @@ impl OllamaProvider {
         timeout_secs: u64,
         max_context_tokens: u32,
     ) -> ManjuResult<Self> {
-        let client = build_http_client(timeout_secs)?;
+        let is_loopback = url::Url::parse(&base_url)
+            .map(|u| crate::security::is_loopback_url(&u))
+            .unwrap_or(false);
+        let client =
+            crate::providers::http::build_http_client_with_proxy(timeout_secs, is_loopback)?;
         Ok(Self {
             id,
             base_url: base_url.trim_end_matches('/').to_string(),

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Activity, ChevronDown, ChevronRight, Pause, Play, RefreshCw, RotateCcw, Square } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,36 @@ export function TaskCenterPage() {
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
   const [stepsMap, setStepsMap] = useState<Record<string, JobStepDto[]>>({});
   const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!activeProject) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void ipc
+      .onJobStatusChanged((changedJobId) => {
+        if (disposed) return;
+        void refreshJobs();
+        if (expandedJobId === changedJobId) {
+          void ipc
+            .jobStepsList(activeProject.id, changedJobId)
+            .then((steps) => {
+              if (!disposed) {
+                setStepsMap((prev) => ({ ...prev, [changedJobId]: steps }));
+              }
+            })
+            .catch(() => {});
+        }
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, [activeProject, expandedJobId, refreshJobs]);
 
   async function runJobAction(fn: () => Promise<unknown>) {
     setActionError(null);

@@ -72,16 +72,25 @@ export function AnalysisDashboardPage() {
         }
       })
       .catch(() => {});
-    const poll = window.setInterval(() => {
-      if (!disposed) void refreshAll();
-    }, 3000);
     return () => {
       disposed = true;
-      window.clearInterval(poll);
       if (unlisten) unlisten();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProject?.id]);
+
+  // Only poll while a job is actively running or pending
+  const hasActiveJob = dashboard?.recentJobs.some(
+    (j) => j.status === "running" || j.status === "pending"
+  );
+  useEffect(() => {
+    if (!hasActiveJob) return;
+    const poll = window.setInterval(() => {
+      void refreshAll();
+    }, 3000);
+    return () => window.clearInterval(poll);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasActiveJob, activeProject?.id]);
 
   if (!activeProject) {
     return (

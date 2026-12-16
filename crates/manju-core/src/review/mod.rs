@@ -119,11 +119,16 @@ impl ManjuCore {
             ));
         }
 
-        // 2. AI 11-dimension consistency review (if model configured)
-        if let Ok((profile, provider)) = self
+        // 2. AI 11-dimension consistency review (skip only when no model configured; propagate Security/Auth/DB errors)
+        let resolved_provider = match self
             .resolve_provider_for_task(AiTaskType::QualityReview)
             .await
         {
+            Ok(pair) => Some(pair),
+            Err(ManjuError::Validation(_)) => None,
+            Err(err) => return Err(err),
+        };
+        if let Some((profile, provider)) = resolved_provider {
             let ctx = build_episode_context_pack(
                 &pool,
                 &input.project_id,

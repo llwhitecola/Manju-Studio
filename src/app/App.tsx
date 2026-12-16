@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   Activity,
   AlertCircle,
@@ -21,22 +21,47 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { AdaptationPlanPage } from "@/features/adaptation/AdaptationPlanPage";
-import { AnalysisDashboardPage } from "@/features/analysis/AnalysisDashboardPage";
-import { StoryBiblePage } from "@/features/bible/StoryBiblePage";
 import { DashboardPage } from "@/features/dashboard/DashboardPage";
-import { ExportCenterPage } from "@/features/export/ExportCenterPage";
-import { NovelImportPage } from "@/features/import/NovelImportPage";
-import { ModelSettingsPage } from "@/features/models/ModelSettingsPage";
 import { CreateProjectModal } from "@/features/projects/CreateProjectModal";
 import { ProjectListPage } from "@/features/projects/ProjectListPage";
 import { ProjectSettingsPage } from "@/features/projects/ProjectSettingsPage";
-import { NovelReaderPage } from "@/features/reader/NovelReaderPage";
-import { QualityReviewPage } from "@/features/review/QualityReviewPage";
-import { ScriptEditorPage } from "@/features/script-editor/ScriptEditorPage";
 import { FirstRunWizardModal } from "@/features/settings/FirstRunWizardModal";
-import { SettingsPage } from "@/features/settings/SettingsPage";
-import { TaskCenterPage } from "@/features/tasks/TaskCenterPage";
+
+const AdaptationPlanPage = lazy(() =>
+  import("@/features/adaptation/AdaptationPlanPage").then((m) => ({ default: m.AdaptationPlanPage }))
+);
+const AnalysisDashboardPage = lazy(() =>
+  import("@/features/analysis/AnalysisDashboardPage").then((m) => ({
+    default: m.AnalysisDashboardPage,
+  }))
+);
+const StoryBiblePage = lazy(() =>
+  import("@/features/bible/StoryBiblePage").then((m) => ({ default: m.StoryBiblePage }))
+);
+const ExportCenterPage = lazy(() =>
+  import("@/features/export/ExportCenterPage").then((m) => ({ default: m.ExportCenterPage }))
+);
+const NovelImportPage = lazy(() =>
+  import("@/features/import/NovelImportPage").then((m) => ({ default: m.NovelImportPage }))
+);
+const ModelSettingsPage = lazy(() =>
+  import("@/features/models/ModelSettingsPage").then((m) => ({ default: m.ModelSettingsPage }))
+);
+const NovelReaderPage = lazy(() =>
+  import("@/features/reader/NovelReaderPage").then((m) => ({ default: m.NovelReaderPage }))
+);
+const QualityReviewPage = lazy(() =>
+  import("@/features/review/QualityReviewPage").then((m) => ({ default: m.QualityReviewPage }))
+);
+const ScriptEditorPage = lazy(() =>
+  import("@/features/script-editor/ScriptEditorPage").then((m) => ({ default: m.ScriptEditorPage }))
+);
+const SettingsPage = lazy(() =>
+  import("@/features/settings/SettingsPage").then((m) => ({ default: m.SettingsPage }))
+);
+const TaskCenterPage = lazy(() =>
+  import("@/features/tasks/TaskCenterPage").then((m) => ({ default: m.TaskCenterPage }))
+);
 import { ipc } from "@/lib/ipc/client";
 import { PRIVACY_LABELS } from "@/lib/ipc/types";
 import { useAppStore, type NavPage } from "@/stores/useAppStore";
@@ -196,34 +221,42 @@ export function App() {
             </div>
           ) : (
             <div className="mx-auto max-w-6xl">
-              {activePage === "dashboard" && (
-                <DashboardPage onOpenCreate={() => setCreateOpen(true)} />
-              )}
-              {activePage === "projects" && (
-                <ProjectListPage onOpenCreate={() => setCreateOpen(true)} />
-              )}
-              {activePage === "project-settings" && (
-                <ProjectSettingsPage key={activeProject?.id ?? "none"} />
-              )}
-              {activePage === "import" && <NovelImportPage key={activeProject?.id ?? "none"} />}
-              {activePage === "reader" && <NovelReaderPage key={activeProject?.id ?? "none"} />}
-              {activePage === "analysis" && (
-                <AnalysisDashboardPage key={activeProject?.id ?? "none"} />
-              )}
-              {activePage === "bible" && <StoryBiblePage key={activeProject?.id ?? "none"} />}
-              {activePage === "adaptation" && (
-                <AdaptationPlanPage key={activeProject?.id ?? "none"} />
-              )}
-              {activePage === "script-editor" && (
-                <ScriptEditorPage key={activeProject?.id ?? "none"} />
-              )}
-              {activePage === "review" && <QualityReviewPage key={activeProject?.id ?? "none"} />}
-              {activePage === "export" && <ExportCenterPage />}
-              {activePage === "models" && <ModelSettingsPage />}
-              {activePage === "tasks" && <TaskCenterPage key={activeProject?.id ?? "none"} />}
-              {activePage === "settings" && (
-                <SettingsPage onOpenWizard={() => setWizardOpen(true)} />
-              )}
+              <Suspense
+                fallback={
+                  <div className="flex h-64 items-center justify-center text-xs text-muted-foreground">
+                    正在加载工作台模块...
+                  </div>
+                }
+              >
+                {activePage === "dashboard" && (
+                  <DashboardPage onOpenCreate={() => setCreateOpen(true)} />
+                )}
+                {activePage === "projects" && (
+                  <ProjectListPage onOpenCreate={() => setCreateOpen(true)} />
+                )}
+                {activePage === "project-settings" && (
+                  <ProjectSettingsPage key={activeProject?.id ?? "none"} />
+                )}
+                {activePage === "import" && <NovelImportPage key={activeProject?.id ?? "none"} />}
+                {activePage === "reader" && <NovelReaderPage key={activeProject?.id ?? "none"} />}
+                {activePage === "analysis" && (
+                  <AnalysisDashboardPage key={activeProject?.id ?? "none"} />
+                )}
+                {activePage === "bible" && <StoryBiblePage key={activeProject?.id ?? "none"} />}
+                {activePage === "adaptation" && (
+                  <AdaptationPlanPage key={activeProject?.id ?? "none"} />
+                )}
+                {activePage === "script-editor" && (
+                  <ScriptEditorPage key={activeProject?.id ?? "none"} />
+                )}
+                {activePage === "review" && <QualityReviewPage key={activeProject?.id ?? "none"} />}
+                {activePage === "export" && <ExportCenterPage />}
+                {activePage === "models" && <ModelSettingsPage />}
+                {activePage === "tasks" && <TaskCenterPage key={activeProject?.id ?? "none"} />}
+                {activePage === "settings" && (
+                  <SettingsPage onOpenWizard={() => setWizardOpen(true)} />
+                )}
+              </Suspense>
             </div>
           )}
         </main>

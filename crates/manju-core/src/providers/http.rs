@@ -6,12 +6,22 @@ use crate::error::{ManjuError, ManjuResult};
 
 /// 构建安全 HTTP 客户端：
 /// - 强制禁用自动重定向（防止纯本地模式 302 跳转外泄原文）
+/// - 使用 `.read_timeout()` 避免误杀长时间流式生成的本地模型
+/// - 回环地址自动启用 `.no_proxy()`，防止 Windows 系统代理劫持 `127.0.0.1` / `localhost`
 /// - 使用 rustls 校验 HTTPS 证书
 pub fn build_http_client(timeout_secs: u64) -> ManjuResult<Client> {
-    Client::builder()
+    build_http_client_with_proxy(timeout_secs, false)
+}
+
+pub fn build_http_client_with_proxy(timeout_secs: u64, is_loopback: bool) -> ManjuResult<Client> {
+    let mut builder = Client::builder()
         .redirect(redirect::Policy::none())
-        .timeout(Duration::from_secs(timeout_secs.max(5)))
-        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(timeout_secs.max(5)))
+        .connect_timeout(Duration::from_secs(15));
+    if is_loopback {
+        builder = builder.no_proxy();
+    }
+    builder
         .build()
         .map_err(|e| ManjuError::Internal(format!("初始化 HTTP 客户端失败: {e}")))
 }

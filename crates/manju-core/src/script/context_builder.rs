@@ -64,12 +64,13 @@ pub async fn build_episode_context_pack(
 
     let max_allowed_chapter = max_chap_num.unwrap_or(ep_num.max(1));
 
-    // 1. Confirmed Story Bible Characters (only introduced by max_allowed_chapter or timeless)
+    // 1. Confirmed Story Bible Characters (only introduced by max_allowed_chapter, excluding rejected)
     let char_rows = sqlx::query(
         "SELECT c.name, c.identity, c.personality, c.appearance, c.motivation, c.approval_status
          FROM characters c
          LEFT JOIN chapters fc ON fc.id = c.first_chapter_id
          WHERE c.project_id = ?
+           AND c.approval_status != 'rejected'
            AND (fc.chapter_number IS NULL OR fc.chapter_number <= ?)
          ORDER BY CASE WHEN c.approval_status IN ('approved','modified') THEN 0 ELSE 1 END, c.updated_at DESC
          LIMIT 25",
@@ -90,13 +91,14 @@ pub async fn build_episode_context_pack(
         chars_block.push_str(&format!("- {name}：{ident} | 性格：{pers} | 外貌：{app}\n"));
     }
 
-    // 2. Active Character Relationships valid at max_allowed_chapter (anti-spoiler!)
+    // 2. Active Character Relationships valid at max_allowed_chapter (anti-spoiler, excluding rejected)
     let rel_rows = sqlx::query(
         "SELECT c1.name AS src, c2.name AS dst, r.relationship_type, r.description
          FROM character_relationships r
          JOIN characters c1 ON c1.id = r.source_character_id
          JOIN characters c2 ON c2.id = r.target_character_id
          WHERE r.project_id = ?
+           AND r.approval_status != 'rejected'
            AND (r.valid_from_chapter IS NULL OR r.valid_from_chapter <= ?)
            AND (r.valid_to_chapter IS NULL OR r.valid_to_chapter >= ?)
          LIMIT 25",
@@ -116,12 +118,13 @@ pub async fn build_episode_context_pack(
         rels_block.push_str(&format!("- {src} → {dst} [{rtype}]：{desc}\n"));
     }
 
-    // 3. World Rules up to max_allowed_chapter
+    // 3. World Rules up to max_allowed_chapter (excluding rejected)
     let rule_rows = sqlx::query(
         "SELECT w.title, w.description, w.limitations
          FROM world_rules w
          LEFT JOIN chapters sc ON sc.id = w.source_chapter_id
          WHERE w.project_id = ?
+           AND w.approval_status != 'rejected'
            AND (sc.chapter_number IS NULL OR sc.chapter_number <= ?)
          LIMIT 20",
     )
@@ -138,12 +141,13 @@ pub async fn build_episode_context_pack(
         rules_block.push_str(&format!("- {t}：{d}（限制：{lim}）\n"));
     }
 
-    // 4. Open foreshadowing already introduced by max_allowed_chapter (anti-spoiler!)
+    // 4. Open foreshadowing already introduced by max_allowed_chapter (excluding rejected)
     let fs_rows = sqlx::query(
         "SELECT f.title, f.description
          FROM foreshadowing f
          LEFT JOIN chapters fc ON fc.id = f.first_chapter_id
          WHERE f.project_id = ? AND f.status IN ('open','partial')
+           AND f.approval_status != 'rejected'
            AND (fc.chapter_number IS NULL OR fc.chapter_number <= ?)
          LIMIT 15",
     )
@@ -159,15 +163,20 @@ pub async fn build_episode_context_pack(
         fs_block.push_str(&format!("- {t}：{d}\n"));
     }
 
-    // 5. Preceding Episode Continuity Snapshots (episode_number < ep_num, bound to approved version)
+    // 5. Preceding Episode Continuity Snapshots (distinct per episode, bound to latest approved snapshot)
     let prev_snaps = sqlx::query(
-        "SELECT e.episode_number, e.title, e.ending_hook, cs.character_states_json, cs.open_threads_json
+        "SELECT e.episode_number, e.title, e.ending_hook,
+                (SELECT cs.character_states_json FROM continuity_snapshots cs
+                 WHERE cs.episode_id = e.id
+                   AND (e.approved_script_version_id IS NULL OR cs.script_version_id = e.approved_script_version_id)
+                 ORDER BY cs.created_at DESC LIMIT 1) AS character_states_json,
+                (SELECT cs.open_threads_json FROM continuity_snapshots cs
+                 WHERE cs.episode_id = e.id
+                   AND (e.approved_script_version_id IS NULL OR cs.script_version_id = e.approved_script_version_id)
+                 ORDER BY cs.created_at DESC LIMIT 1) AS open_threads_json
          FROM episodes e
-         LEFT JOIN continuity_snapshots cs
-           ON cs.episode_id = e.id
-          AND (e.approved_script_version_id IS NULL OR cs.script_version_id = e.approved_script_version_id)
          WHERE e.season_id = ? AND e.episode_number < ?
-         ORDER BY e.episode_number DESC, cs.created_at DESC
+         ORDER BY e.episode_number DESC
          LIMIT 3",
     )
     .bind(&season_id)
