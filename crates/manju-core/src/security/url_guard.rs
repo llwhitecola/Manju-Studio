@@ -19,6 +19,10 @@ pub fn validate_provider_base_url(raw: &str) -> ManjuResult<(Url, bool)> {
         }
     }
 
+    if parsed.host_str().map(str::is_empty).unwrap_or(true) {
+        return Err(ManjuError::Validation("服务地址缺少有效主机名".to_string()));
+    }
+
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(ManjuError::Security(
             "服务地址 URL 不允许内嵌用户名或密码，请通过 API Key 安全字段配置".to_string(),
