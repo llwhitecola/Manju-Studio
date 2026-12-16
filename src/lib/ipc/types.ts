@@ -627,3 +627,87 @@ export const EpisodeOutlineDtoSchema = z.object({
   updatedAt: z.string(),
 });
 export type EpisodeOutlineDto = z.infer<typeof EpisodeOutlineDtoSchema>;
+
+export const ActionItemSchema = z.object({
+  text: z.string(),
+  durationSecs: z.number(),
+});
+export type ActionItem = z.infer<typeof ActionItemSchema>;
+
+export const DialogueItemSchema = z.object({
+  character: z.string(),
+  line: z.string(),
+  emotion: z.string(),
+});
+export type DialogueItem = z.infer<typeof DialogueItemSchema>;
+
+export const SceneItemSchema = z.object({
+  sceneNumber: z.number(),
+  location: z.string(),
+  timeDescription: z.string(),
+  characters: z.array(z.string()),
+  sceneDescription: z.string(),
+  actions: z.array(ActionItemSchema),
+  expressions: z.array(z.string()),
+  dialogues: z.array(DialogueItemSchema),
+  narration: z.array(z.string()),
+  innerMonologue: z.array(DialogueItemSchema),
+  emotionCues: z.array(z.string()),
+  soundEffects: z.array(z.string()),
+  transition: z.string(),
+  transitionSecs: z.number(),
+  pauseSecs: z.number(),
+  estimatedDurationSecs: z.number(),
+});
+export type SceneItem = z.infer<typeof SceneItemSchema>;
+
+export const DurationReportSchema = z.object({
+  totalSecs: z.number(),
+  dialogueSecs: z.number(),
+  narrationSecs: z.number(),
+  actionSecs: z.number(),
+  transitionSecs: z.number(),
+  pauseSecs: z.number(),
+  status: z.string(),
+  warnings: z.array(z.string()),
+  trimCandidateScenes: z.array(z.number()),
+});
+export type DurationReport = z.infer<typeof DurationReportSchema>;
+
+export const ScriptContentPayloadSchema = z.object({
+  title: z.string(),
+  synopsis: z.string(),
+  endingHook: z.string(),
+  scenes: z.array(SceneItemSchema),
+});
+export type ScriptContentPayload = z.infer<typeof ScriptContentPayloadSchema>;
+
+export const ScriptVersionDtoSchema = z.object({
+  id: z.string(),
+  episodeId: z.string(),
+  versionNumber: z.number(),
+  content: ScriptContentPayloadSchema,
+  durationReport: DurationReportSchema,
+  providerId: z.string().nullable(),
+  modelId: z.string().nullable(),
+  revisionNote: z.string().nullable(),
+  isApproved: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ScriptVersionDto = z.infer<typeof ScriptVersionDtoSchema>;
+
+export const ScriptDiffDtoSchema = z.object({
+  versionA: z.number(),
+  versionB: z.number(),
+  durationDeltaSecs: z.number(),
+  items: z.array(
+    z.object({
+      sceneNumber: z.number(),
+      status: z.string(),
+      summaryA: z.string(),
+      summaryB: z.string(),
+    })
+  ),
+});
+export type ScriptDiffDto = z.infer<typeof ScriptDiffDtoSchema>;

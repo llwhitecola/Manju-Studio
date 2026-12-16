@@ -5,3 +5,4 @@ pub mod bible;
 pub mod import;
 pub mod model;
 pub mod project;
+pub mod script;

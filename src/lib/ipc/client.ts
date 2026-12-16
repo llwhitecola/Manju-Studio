@@ -13,6 +13,7 @@ import {
   ChapterSummaryDtoSchema,
   CharacterDtoSchema,
   CreateProjectInputSchema,
+  DurationReportSchema,
   EpisodeOutlineDtoSchema,
   EvidenceItemDtoSchema,
   FactionDtoSchema,
@@ -28,6 +29,8 @@ import {
   ProjectSummarySchema,
   ProviderHealthSchema,
   RelationshipDtoSchema,
+  ScriptDiffDtoSchema,
+  ScriptVersionDtoSchema,
   SearchHitDtoSchema,
   SeasonDtoSchema,
   SourceDocumentSummarySchema,
@@ -48,6 +51,7 @@ import {
   type ChapterSummaryDto,
   type CharacterDto,
   type CreateProjectInput,
+  type DurationReport,
   type EpisodeOutlineDto,
   type EvidenceItemDto,
   type FactionDto,
@@ -66,6 +70,10 @@ import {
   type ProviderHealth,
   type ProviderType,
   type RelationshipDto,
+  type SceneItem,
+  type ScriptContentPayload,
+  type ScriptDiffDto,
+  type ScriptVersionDto,
   type SearchHitDto,
   type SeasonDto,
   type SourceDocumentSummary,
@@ -614,6 +622,68 @@ export const ipc = {
       "episode_reorder",
       { projectId, seasonId, orderedEpisodeIds },
       z.array(EpisodeOutlineDtoSchema)
+    ),
+
+  scriptGenerateEpisode: (input: {
+    projectId: string;
+    episodeId: string;
+    userInstructions?: string | null;
+    charsPerMinute?: number | null;
+  }): Promise<ScriptVersionDto> =>
+    callCommand("script_generate_episode", { input }, ScriptVersionDtoSchema),
+
+  scriptRegenerateScene: (input: {
+    projectId: string;
+    episodeId: string;
+    baseVersionId: string;
+    sceneNumber: number;
+    userInstructions?: string | null;
+  }): Promise<ScriptVersionDto> =>
+    callCommand("script_regenerate_scene", { input }, ScriptVersionDtoSchema),
+
+  scriptSaveDraft: (input: {
+    projectId: string;
+    episodeId: string;
+    versionId?: string | null;
+    content: ScriptContentPayload;
+    revisionNote?: string | null;
+    charsPerMinute?: number | null;
+  }): Promise<ScriptVersionDto> =>
+    callCommand("script_save_draft", { input }, ScriptVersionDtoSchema),
+
+  scriptApproveVersion: (
+    projectId: string,
+    episodeId: string,
+    versionId: string
+  ): Promise<ScriptVersionDto> =>
+    callCommand(
+      "script_approve_version",
+      { projectId, episodeId, versionId },
+      ScriptVersionDtoSchema
+    ),
+
+  scriptVersionsList: (projectId: string, episodeId: string): Promise<ScriptVersionDto[]> =>
+    callCommand("script_versions_list", { projectId, episodeId }, z.array(ScriptVersionDtoSchema)),
+
+  scriptDiffVersions: (
+    projectId: string,
+    versionAId: string,
+    versionBId: string
+  ): Promise<ScriptDiffDto> =>
+    callCommand(
+      "script_diff_versions",
+      { projectId, versionAId, versionBId },
+      ScriptDiffDtoSchema
+    ),
+
+  scriptEstimateDuration: (
+    scenes: SceneItem[],
+    charsPerMinute?: number | null
+  ): Promise<DurationReport> =>
+    callCommand(
+      "script_estimate_duration",
+      { scenes, charsPerMinute: charsPerMinute ?? null },
+      DurationReportSchema
     ),
 
   onProjectChanged: (handler: (payload: { action: string; projectId: string }) => void): Promise<UnlistenFn> =>

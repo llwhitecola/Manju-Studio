@@ -9,6 +9,7 @@ import {
   Clapperboard,
   Cpu,
   FileUp,
+  Film,
   FolderKanban,
   LayoutDashboard,
   Plus,
@@ -27,6 +28,7 @@ import { CreateProjectModal } from "@/features/projects/CreateProjectModal";
 import { ProjectListPage } from "@/features/projects/ProjectListPage";
 import { ProjectSettingsPage } from "@/features/projects/ProjectSettingsPage";
 import { NovelReaderPage } from "@/features/reader/NovelReaderPage";
+import { ScriptEditorPage } from "@/features/script-editor/ScriptEditorPage";
 import { TaskCenterPage } from "@/features/tasks/TaskCenterPage";
 import { ipc } from "@/lib/ipc/client";
 import { PRIVACY_LABELS } from "@/lib/ipc/types";
@@ -41,6 +43,7 @@ const NAV_ITEMS: Array<{ id: NavPage; label: string; icon: typeof LayoutDashboar
   { id: "analysis", label: "小说分析", icon: BrainCircuit },
   { id: "bible", label: "小说圣经", icon: BookMarked },
   { id: "adaptation", label: "改编规划", icon: Clapperboard },
+  { id: "script-editor", label: "分集剧本", icon: Film },
   { id: "models", label: "模型管理", icon: Cpu },
   { id: "tasks", label: "AI 任务中心", icon: Activity },
 ];
@@ -182,6 +185,7 @@ export function App() {
               {activePage === "analysis" && <AnalysisDashboardPage />}
               {activePage === "bible" && <StoryBiblePage />}
               {activePage === "adaptation" && <AdaptationPlanPage />}
+              {activePage === "script-editor" && <ScriptEditorPage />}
               {activePage === "models" && <ModelSettingsPage />}
               {activePage === "tasks" && <TaskCenterPage />}
             </div>

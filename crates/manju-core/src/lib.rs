@@ -7,6 +7,7 @@ pub mod import;
 pub mod providers;
 pub mod repository;
 pub mod retrieval;
+pub mod script;
 pub mod security;
 pub mod service;
 
@@ -18,4 +19,5 @@ pub use error::{AppErrorDto, ManjuError, ManjuResult};
 pub use import::types::*;
 pub use providers::traits::{AiProvider, EmbeddingProvider};
 pub use providers::types::*;
+pub use script::types::*;
 pub use service::ManjuCore;

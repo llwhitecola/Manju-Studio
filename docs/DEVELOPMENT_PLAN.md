@@ -14,8 +14,8 @@
 | **Stage 3** | V0.3 | AI Provider 与模型管理 | `AiProvider` trait、Ollama / LM Studio / OpenAI Compatible、Windows DPAPI 密钥存储、任务路由、纯本地/混合/云优先隐私控制 | ✅ 已完成 |
 | **Stage 4** | V0.4 | 小说分析与小说圣经 | 四层分层分析、Tokio+SQLx 持久化调度（断点续跑/暂停/取消/重试）、证据核验、小说圣经工作区（人物/关系图/世界观/势力/时间线/伏笔） | ✅ 已完成 |
 | **Stage 5** | V0.5 | 影视化改编与分集大纲 | 改编总纲、保留/删改依据追溯、季度规划、分集大纲、改编模式配置、版本对比与人工审核确认 | ✅ 已完成 |
-| **Stage 6** | V0.6 | 分集剧本生成与编辑器 | Context Builder（防剧透）、60～180s 漫剧剧本生成、精细时长估算、拖拽排序/局部重生成/版本对比/撤销恢复、前集修改联动待校验 | ⏳ 下一阶段 |
-| **Stage 7** | V0.7 | 质量审核与导出备份 | 12 维 AI 质量审核（Critical/High/Medium/Low）、TXT / Markdown / DOCX / JSON 导出、WAL 一致性备份与恢复 | ⬜ 未开始 |
+| **Stage 6** | V0.6 | 分集剧本生成与编辑器 | Context Builder（防剧透）、60～180s 漫剧剧本生成、精细时长估算、拖拽排序/局部重生成/版本对比/撤销恢复、前集修改联动待校验 | ✅ 已完成 |
+| **Stage 7** | V0.7 | 质量审核与导出备份 | 12 维 AI 质量审核（Critical/High/Medium/Low）、TXT / Markdown / DOCX / JSON 导出、WAL 一致性备份与恢复 | ⏳ 下一阶段 |
 | **Stage 8** | V1.0 | Windows 发布与稳定性 | NSIS 安装包（WebView2 离线/在线策略）、软件图标、首次启动与模型向导、升级迁移、本地隔离与 50 万字压力验收 | ⬜ 未开始 |
 
 ---
@@ -41,6 +41,7 @@
 
 ## 阶段变更日志
 
+- **2026-12-16（Stage 6 / V0.6）**：完成 `crates/manju-core/src/script/`（防剧透 Context Builder、精细时长估算、全集与单场景重生成多版本控制、连续性快照生成与前集修改触发后续集 `needs_revalidation`）及多版本分集剧本编辑器（撤销/恢复、版本对比、场景编辑与重排）；通过连续 5 集剧本衔接、防剧透与版本防覆盖自动化测试及全量质量门槛检查。
 - **2026-12-16（Stage 5 / V0.5）**：完成影视化改编引擎（`crates/manju-core/src/adaptation/`），支持基于已确认小说圣经生成多版本改编总纲、原著保留/删并依据章节关联、单/多季规划与分集大纲/剧情节点；新增改编规划三标签页工作区（总纲版本切换与审核、季度管理、分集大纲调序与确认）；全部 Rust 与前端质量门槛检查通过。
 - **2026-12-16（Stage 4 / V0.4）**：新增项目库迁移 `0002_book_analysis.sql`；完成持久化任务调度器（`jobs`/`job_steps`、幂等键、并发信号量、暂停/继续/取消/失败重跑与过期租约恢复）、四层分层小说分析（含超长章自然段切块、JSON Schema 失败修复重试、`evidence_links` 原文逐字核验与已确认圣经防覆盖）、小说圣经工作区（人物、SVG 人物关系图、世界观/势力、时间线、伏笔与原著段落一键跳转）及任务中心；通过 30 万字全流程集成测试与全量质量门槛检查。
 - **2026-12-15（Stage 3 / V0.3）**：完成 `AiProvider` 统一接口、Ollama（NDJSON 流式）与 LM Studio / OpenAI Compatible（SSE 流式）适配器、Windows DPAPI 密钥加密存储（严禁明文落盘与前端读取）、纯本地 loopback 与禁用 3xx 重定向隔离守卫、JSON Schema 输出校验、10 类任务模型路由及模型管理页面；全量 Rust（含 Windows DPAPI 实机加密测试与本地 Mock Server 流式测试）与前端质量检查全部通过。
