@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -74,8 +74,35 @@ export function ScriptEditorPage() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const durationTimerRef = useRef<number | null>(null);
+  const durationSeqRef = useRef(0);
 
   const activeVersion = versions.find((v) => v.id === activeVersionId) ?? null;
+
+  useEffect(() => {
+    return () => {
+      if (durationTimerRef.current !== null) {
+        window.clearTimeout(durationTimerRef.current);
+      }
+    };
+  }, []);
+
+  function scheduleDurationEstimate(scenes: SceneItem[]) {
+    if (durationTimerRef.current !== null) {
+      window.clearTimeout(durationTimerRef.current);
+    }
+    const seq = ++durationSeqRef.current;
+    durationTimerRef.current = window.setTimeout(() => {
+      void ipc
+        .scriptEstimateDuration(scenes)
+        .then((rep) => {
+          if (seq === durationSeqRef.current) {
+            setDurationReport(rep);
+          }
+        })
+        .catch(() => {});
+    }, 250);
+  }
 
   useEffect(() => {
     if (!activeProject) return;
@@ -153,10 +180,7 @@ export function ScriptEditorPage() {
       setRedoStack([]);
     }
     setDraft(next);
-    void ipc
-      .scriptEstimateDuration(next.scenes)
-      .then(setDurationReport)
-      .catch(() => {});
+    scheduleDurationEstimate(next.scenes);
   }
 
   function handleUndo() {
@@ -165,7 +189,7 @@ export function ScriptEditorPage() {
     setUndoStack((s) => s.slice(0, -1));
     setRedoStack((s) => [...s, draft]);
     setDraft(prev);
-    void ipc.scriptEstimateDuration(prev.scenes).then(setDurationReport).catch(() => {});
+    scheduleDurationEstimate(prev.scenes);
   }
 
   function handleRedo() {
@@ -174,7 +198,7 @@ export function ScriptEditorPage() {
     setRedoStack((s) => s.slice(0, -1));
     setUndoStack((s) => [...s, draft]);
     setDraft(next);
-    void ipc.scriptEstimateDuration(next.scenes).then(setDurationReport).catch(() => {});
+    scheduleDurationEstimate(next.scenes);
   }
 
   async function handleGenerateFull() {
@@ -265,12 +289,17 @@ export function ScriptEditorPage() {
 
   async function handleCompareLatestTwo() {
     if (!activeProject || versions.length < 2) return;
-    const diff = await ipc.scriptDiffVersions(
-      activeProject.id,
-      versions[1].id,
-      versions[0].id
-    );
-    setDiffResult(diff);
+    setError(null);
+    try {
+      const diff = await ipc.scriptDiffVersions(
+        activeProject.id,
+        versions[1].id,
+        versions[0].id
+      );
+      setDiffResult(diff);
+    } catch (err) {
+      setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    }
   }
 
   function updateScene(idx: number, patch: Partial<SceneItem>) {

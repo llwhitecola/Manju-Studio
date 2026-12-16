@@ -117,6 +117,7 @@ impl AiProvider for OllamaProvider {
             .collect();
 
         let mut options = serde_json::Map::new();
+        options.insert("num_ctx".to_string(), json!(self.max_context_tokens));
         if let Some(t) = request.temperature {
             options.insert("temperature".to_string(), json!(t));
         }
@@ -153,7 +154,7 @@ impl AiProvider for OllamaProvider {
 
         if request.stream {
             let mut stream = resp.bytes_stream();
-            let mut line_buf = String::new();
+            let mut byte_buf: Vec<u8> = Vec::new();
 
             loop {
                 let next_item = tokio::select! {
@@ -168,48 +169,23 @@ impl AiProvider for OllamaProvider {
                 };
                 let bytes = chunk_res
                     .map_err(|e| ManjuError::Provider(format!("读取 Ollama 流式数据失败: {e}")))?;
-                line_buf.push_str(&String::from_utf8_lossy(&bytes));
+                byte_buf.extend_from_slice(&bytes);
 
-                while let Some(nl_pos) = line_buf.find('\n') {
-                    let line = line_buf[..nl_pos].trim().to_string();
-                    line_buf.drain(..=nl_pos);
+                while let Some(nl_pos) = byte_buf.iter().position(|&b| b == b'\n') {
+                    let line_bytes: Vec<u8> = byte_buf.drain(..=nl_pos).collect();
+                    let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
                     if line.is_empty() {
                         continue;
                     }
-                    if let Ok(val) = serde_json::from_str::<Value>(&line) {
-                        if let Some(delta) = val
-                            .get("message")
-                            .and_then(|m| m.get("content"))
-                            .and_then(Value::as_str)
-                            && !delta.is_empty()
-                        {
-                            full_content.push_str(delta);
-                            if let Some(tx) = &chunks {
-                                let _ = tx
-                                    .send(AiChunk {
-                                        delta: delta.to_string(),
-                                        done: false,
-                                    })
-                                    .await;
-                            }
-                        }
-                        if val.get("done").and_then(Value::as_bool).unwrap_or(false) {
-                            usage.input_tokens = val
-                                .get("prompt_eval_count")
-                                .and_then(Value::as_u64)
-                                .unwrap_or(0);
-                            usage.output_tokens =
-                                val.get("eval_count").and_then(Value::as_u64).unwrap_or(0);
-                            if let Some(tx) = &chunks {
-                                let _ = tx
-                                    .send(AiChunk {
-                                        delta: String::new(),
-                                        done: true,
-                                    })
-                                    .await;
-                            }
-                        }
-                    }
+                    process_ollama_ndjson_line(&line, &mut full_content, &mut usage, &chunks).await;
+                }
+            }
+
+            if !byte_buf.is_empty() {
+                let trailing = String::from_utf8_lossy(&byte_buf).trim().to_string();
+                if !trailing.is_empty() {
+                    process_ollama_ndjson_line(&trailing, &mut full_content, &mut usage, &chunks)
+                        .await;
                 }
             }
         } else {
@@ -247,5 +223,46 @@ impl AiProvider for OllamaProvider {
             duration_ms: start.elapsed().as_millis() as u64,
             model: request.model,
         })
+    }
+}
+
+async fn process_ollama_ndjson_line(
+    line: &str,
+    full_content: &mut String,
+    usage: &mut TokenUsage,
+    chunks: &Option<mpsc::Sender<AiChunk>>,
+) {
+    if let Ok(val) = serde_json::from_str::<Value>(line) {
+        if let Some(delta) = val
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_str)
+            && !delta.is_empty()
+        {
+            full_content.push_str(delta);
+            if let Some(tx) = chunks {
+                let _ = tx
+                    .send(AiChunk {
+                        delta: delta.to_string(),
+                        done: false,
+                    })
+                    .await;
+            }
+        }
+        if val.get("done").and_then(Value::as_bool).unwrap_or(false) {
+            usage.input_tokens = val
+                .get("prompt_eval_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            usage.output_tokens = val.get("eval_count").and_then(Value::as_u64).unwrap_or(0);
+            if let Some(tx) = chunks {
+                let _ = tx
+                    .send(AiChunk {
+                        delta: String::new(),
+                        done: true,
+                    })
+                    .await;
+            }
+        }
     }
 }

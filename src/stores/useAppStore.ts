@@ -75,6 +75,8 @@ function formatError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+let selectProjectSeq = 0;
+
 export const useAppStore = create<AppStore>((set, get) => ({
   activePage: "dashboard",
   bootstrap: null,
@@ -131,12 +133,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   selectProject: async (id, navigateToSettings = false) => {
+    const reqSeq = ++selectProjectSeq;
     set({ loading: true, errorMessage: null });
     try {
       const [detail, jobs] = await Promise.all([
         ipc.projectGet(id),
         ipc.jobList(id),
       ]);
+      if (reqSeq !== selectProjectSeq) return;
       set({
         activeProject: detail,
         jobs,
@@ -144,6 +148,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         ...(navigateToSettings ? { activePage: "project-settings" as NavPage } : {}),
       });
     } catch (err) {
+      if (reqSeq !== selectProjectSeq) return;
       set({ loading: false, errorMessage: formatError(err) });
     }
   },
@@ -198,7 +203,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set({ savingState: "saving", errorMessage: null });
     try {
       const dup = await ipc.projectDuplicate(id);
-      set({ activeProject: dup, savingState: "saved" });
+      set({ activeProject: dup, jobs: [], savingState: "saved" });
       await get().refreshProjects();
     } catch (err) {
       set({ savingState: "error", errorMessage: formatError(err) });

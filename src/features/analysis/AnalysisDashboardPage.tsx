@@ -58,19 +58,25 @@ export function AnalysisDashboardPage() {
 
   useEffect(() => {
     void refreshAll();
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     void ipc
       .onJobStatusChanged(() => {
-        void refreshAll();
+        if (!disposed) void refreshAll();
       })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
       })
       .catch(() => {});
     const poll = window.setInterval(() => {
-      void refreshAll();
+      if (!disposed) void refreshAll();
     }, 3000);
     return () => {
+      disposed = true;
       window.clearInterval(poll);
       if (unlisten) unlisten();
     };

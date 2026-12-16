@@ -21,11 +21,13 @@ export function FirstRunWizardModal({ open, onClose }: FirstRunWizardModalProps)
     bootstrap?.privacyMode ?? "local_only"
   );
   const [finishing, setFinishing] = useState(false);
+  const [wizardError, setWizardError] = useState<string | null>(null);
 
   if (!open) return null;
 
   async function handleFinish(goToModels: boolean) {
     setFinishing(true);
+    setWizardError(null);
     try {
       await updatePrivacyMode(selectedMode);
       await ipc.appSetOnboardingCompleted(true);
@@ -34,6 +36,8 @@ export function FirstRunWizardModal({ open, onClose }: FirstRunWizardModalProps)
       if (goToModels) {
         setActivePage("models");
       }
+    } catch (err) {
+      setWizardError(err instanceof Error ? err.message : String(err));
     } finally {
       setFinishing(false);
     }
@@ -53,6 +57,11 @@ export function FirstRunWizardModal({ open, onClose }: FirstRunWizardModalProps)
         </div>
 
         <div className="p-6 text-xs space-y-4">
+          {wizardError && (
+            <div className="rounded-md border border-destructive/40 bg-destructive/15 px-3 py-2 text-xs text-red-200">
+              {wizardError}
+            </div>
+          )}
           {step === 1 && (
             <div className="space-y-3">
               <div className="flex items-center gap-2 text-sm font-semibold">

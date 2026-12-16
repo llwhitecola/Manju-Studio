@@ -350,18 +350,14 @@ impl ManjuCore {
             .resolve_provider_for_task(AiTaskType::ChapterSummary)
             .await?;
 
-        let cancel = self.job_controls().register_job(job_id).await;
-        let semaphore = self
-            .job_controls()
-            .semaphore_for_model(&profile.id, profile.max_concurrency as usize)
-            .await;
-
         let lease_until = (Utc::now() + ChronoDuration::minutes(10))
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let now = now_utc_iso();
-        sqlx::query(
+        // Atomic CAS lock: prevent duplicate concurrent runners for the same job_id
+        // and block silent execution of `unknown_outcome` jobs until user resolves them.
+        let cas = sqlx::query(
             "UPDATE jobs SET status = 'running', attempt = attempt + 1, lease_until = ?, heartbeat_at = ?, last_error = NULL, updated_at = ?
-             WHERE id = ?",
+             WHERE id = ? AND status IN ('pending', 'paused', 'failed')",
         )
         .bind(&lease_until)
         .bind(&now)
@@ -369,6 +365,23 @@ impl ManjuCore {
         .bind(job_id)
         .execute(&pool)
         .await?;
+
+        if cas.rows_affected() == 0 {
+            let current = self.get_job_summary(project_id, job_id).await?;
+            if current.status == "unknown_outcome" {
+                return Ok(current);
+            }
+            return Err(ManjuError::Conflict(format!(
+                "任务当前状态为「{}」，不允许重复启动",
+                current.status
+            )));
+        }
+
+        let cancel = self.job_controls().register_job(job_id).await;
+        let semaphore = self
+            .job_controls()
+            .semaphore_for_model(&profile.id, profile.max_concurrency as usize)
+            .await;
 
         let steps = sqlx::query(
             "SELECT id, step_no, target_ref, status FROM job_steps WHERE job_id = ? ORDER BY step_no ASC",
@@ -739,9 +752,10 @@ impl ManjuCore {
         }
 
         let mut tx = pool.begin().await?;
+        let mut deleted_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (cid, name, identity, status) in &chars {
-            // Never auto-merge/delete an approved character
-            if ApprovalStatus::parse(status).is_protected() {
+            // Never auto-merge/delete an approved character or an already deleted character
+            if ApprovalStatus::parse(status).is_protected() || deleted_ids.contains(cid) {
                 continue;
             }
             let trimmed_name = name.trim();
@@ -749,10 +763,10 @@ impl ManjuCore {
             // 2. Otherwise same-name match ONLY if identities do not explicitly conflict
             let target_opt = canonical_by_alias
                 .get(trimmed_name)
-                .filter(|tid| *tid != cid)
+                .filter(|tid| *tid != cid && !deleted_ids.contains(*tid))
                 .or_else(|| {
                     canonical_by_name.get(trimmed_name).filter(|tid| {
-                        if *tid == cid {
+                        if *tid == cid || deleted_ids.contains(*tid) {
                             return false;
                         }
                         let target_ident =
@@ -763,7 +777,16 @@ impl ManjuCore {
                 });
 
             if let Some(target_id) = target_opt {
-                // Redirect relationships & evidence to canonical character
+                // Redirect relationships (remove self-loops that would result from merge)
+                sqlx::query(
+                    "DELETE FROM character_relationships
+                     WHERE (source_character_id = ?1 AND target_character_id = ?2)
+                        OR (source_character_id = ?2 AND target_character_id = ?1)",
+                )
+                .bind(cid)
+                .bind(target_id)
+                .execute(&mut *tx)
+                .await?;
                 sqlx::query(
                     "UPDATE character_relationships SET source_character_id = ? WHERE source_character_id = ?",
                 )
@@ -778,6 +801,24 @@ impl ManjuCore {
                 .bind(cid)
                 .execute(&mut *tx)
                 .await?;
+                // Migrate aliases, factions leader, props owner, and evidence_links
+                sqlx::query("UPDATE character_aliases SET character_id = ? WHERE character_id = ?")
+                    .bind(target_id)
+                    .bind(cid)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query(
+                    "UPDATE factions SET leader_character_id = ? WHERE leader_character_id = ?",
+                )
+                .bind(target_id)
+                .bind(cid)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query("UPDATE props SET owner_character_id = ? WHERE owner_character_id = ?")
+                    .bind(target_id)
+                    .bind(cid)
+                    .execute(&mut *tx)
+                    .await?;
                 sqlx::query(
                     "UPDATE evidence_links SET target_id = ? WHERE target_type = 'character' AND target_id = ?",
                 )
@@ -789,6 +830,7 @@ impl ManjuCore {
                     .bind(cid)
                     .execute(&mut *tx)
                     .await?;
+                deleted_ids.insert(cid.clone());
                 merged_count += 1;
             }
         }
@@ -1013,17 +1055,24 @@ impl ManjuCore {
         project_id: &str,
     ) -> ManjuResult<AnalysisDashboardDto> {
         let pool = self.get_project_pool_for_id(project_id).await?;
-        let total_chapters: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM chapters WHERE is_ignored = 0")
-                .fetch_one(&pool)
-                .await?;
+        let total_chapters: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM chapters
+             WHERE is_ignored = 0
+               AND document_id = (SELECT id FROM source_documents ORDER BY doc_version DESC LIMIT 1)",
+        )
+        .fetch_one(&pool)
+        .await?;
         let analyzed_chapters: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM chapters WHERE is_ignored = 0 AND analysis_status = 'completed'",
+            "SELECT COUNT(*) FROM chapters
+             WHERE is_ignored = 0 AND analysis_status = 'completed'
+               AND document_id = (SELECT id FROM source_documents ORDER BY doc_version DESC LIMIT 1)",
         )
         .fetch_one(&pool)
         .await?;
         let failed_chapters: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM chapters WHERE is_ignored = 0 AND analysis_status = 'failed'",
+            "SELECT COUNT(*) FROM chapters
+             WHERE is_ignored = 0 AND analysis_status = 'failed'
+               AND document_id = (SELECT id FROM source_documents ORDER BY doc_version DESC LIMIT 1)",
         )
         .fetch_one(&pool)
         .await?;
@@ -1133,12 +1182,28 @@ impl ManjuCore {
         .fetch_all(&pool)
         .await?;
 
+        let project = self.get_project(project_id).await?;
+        let raw_base =
+            dunce::canonicalize(Path::new(&project.root_path).join("analysis").join("raw")).ok();
         let mut list = Vec::with_capacity(rows.len());
         for r in rows {
             let raw_path: Option<String> = r.try_get("raw_output_path")?;
             let raw_output = raw_path
                 .as_deref()
-                .and_then(|p| std::fs::read_to_string(p).ok())
+                .and_then(|p| {
+                    let base = raw_base.as_ref()?;
+                    let candidate = if Path::new(p).is_absolute() {
+                        Path::new(p).to_path_buf()
+                    } else {
+                        Path::new(&project.root_path).join(p)
+                    };
+                    let canon = dunce::canonicalize(&candidate).ok()?;
+                    if canon.starts_with(base) {
+                        std::fs::read_to_string(&canon).ok()
+                    } else {
+                        None
+                    }
+                })
                 .unwrap_or_default();
             list.push(AiRunRawOutputDto {
                 run_id: r.try_get("id")?,
@@ -1201,6 +1266,20 @@ impl ManjuCore {
         let mut all_foreshadowing = Vec::new();
 
         for (idx, chunk_text) in chunks.iter().enumerate() {
+            // Refresh job heartbeat & lease per chunk so long chapters on local models never expire
+            let hb_ts = now_utc_iso();
+            let hb_lease = (Utc::now() + ChronoDuration::minutes(10))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let _ = sqlx::query(
+                "UPDATE jobs SET heartbeat_at = ?, lease_until = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&hb_ts)
+            .bind(&hb_lease)
+            .bind(&hb_ts)
+            .bind(job_id)
+            .execute(pool)
+            .await;
+
             let messages = build_chapter_analysis_messages(
                 chapter_number,
                 chapter_title,
@@ -2006,10 +2085,15 @@ async fn invoke_with_json_repair(
             Ok(resp) => return Ok(resp),
             Err(ManjuError::ProviderSchema(schema_err)) if attempt < 2 => {
                 attempt += 1;
+                // Maintain alternating user -> assistant -> user chat template structure
+                messages.push(ChatMessage {
+                    role: "assistant".to_string(),
+                    content: "（上一次输出未通过 JSON Schema 校验）".to_string(),
+                });
                 messages.push(ChatMessage {
                     role: "user".to_string(),
                     content: format!(
-                        "上一次输出未通过 JSON Schema 校验（{schema_err}）。请仅输出修正后的合法 JSON 对象，不要附加任何说明文字。"
+                        "上一次输出未通过 JSON Schema 校验（{schema_err}）。请仅输出修正后的合法 JSON 对象，不要附加任何说明文字或 <think> 标签。"
                     ),
                 });
             }
@@ -2125,6 +2209,7 @@ async fn save_ai_run_record(
     let run_id = Uuid::new_v4().to_string();
     let raw_dir = project_root.join("analysis").join("raw");
     std::fs::create_dir_all(&raw_dir)?;
+    let rel_raw_path = format!("analysis/raw/{run_id}.txt");
     let raw_path = raw_dir.join(format!("{run_id}.txt"));
     std::fs::write(&raw_path, &resp.content)?;
 
@@ -2145,7 +2230,7 @@ async fn save_ai_run_record(
     .bind(resp.usage.input_tokens as i64)
     .bind(resp.usage.output_tokens as i64)
     .bind(resp.duration_ms as i64)
-    .bind(raw_path.to_string_lossy().to_string())
+    .bind(&rel_raw_path)
     .bind(&now)
     .execute(pool)
     .await?;

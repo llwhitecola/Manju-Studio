@@ -45,13 +45,10 @@ impl ManjuCore {
         // Validate project exists first
         let _ = self.get_project(&request.project_id).await?;
 
-        let source_path = PathBuf::from(&request.file_path);
-        if !source_path.is_file() {
-            return Err(ManjuError::Validation(format!(
-                "所选文件不存在或不是普通文件: {}",
-                request.file_path
-            )));
-        }
+        let source_path = crate::security::validate_safe_input_path(
+            &request.file_path,
+            &["txt", "epub", "docx"],
+        )?;
 
         let file_name = source_path
             .file_name()
@@ -650,6 +647,21 @@ impl ManjuCore {
             )));
         }
 
+        let dep_count: i64 = sqlx::query_scalar(
+            "SELECT
+                (SELECT COUNT(*) FROM evidence_links WHERE chapter_id = ?1) +
+                (SELECT COUNT(*) FROM chapter_summaries WHERE chapter_id = ?1)",
+        )
+        .bind(&input.chapter_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if dep_count > 0 {
+            return Err(ManjuError::Conflict(
+                "该章节已存在 AI 分析摘要或原著证据引用，为保护证据链完整不允许直接拆分"
+                    .to_string(),
+            ));
+        }
+
         let first_content = seg_contents[..split_at].join("\n");
         let second_content = seg_contents[split_at..].join("\n");
 
@@ -750,6 +762,23 @@ impl ManjuCore {
         let num_b: i64 = second.try_get("chapter_number")?;
         if num_b != num_a + 1 {
             return Err(ManjuError::Validation("只能合并相邻的下一章".to_string()));
+        }
+
+        // Guard against FK RESTRICT failure if either chapter already has evidence_links or chapter_summaries
+        let dep_count: i64 = sqlx::query_scalar(
+            "SELECT
+                (SELECT COUNT(*) FROM evidence_links WHERE chapter_id IN (?1, ?2)) +
+                (SELECT COUNT(*) FROM chapter_summaries WHERE chapter_id IN (?1, ?2))",
+        )
+        .bind(&input.first_chapter_id)
+        .bind(&input.second_chapter_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if dep_count > 0 {
+            return Err(ManjuError::Conflict(
+                "目标章节已存在 AI 分析摘要或原著证据引用，为保护证据链完整不允许直接合并"
+                    .to_string(),
+            ));
         }
 
         let merged_title = input

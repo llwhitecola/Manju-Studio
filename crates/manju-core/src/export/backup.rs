@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -13,9 +13,34 @@ use zip::{ZipArchive, ZipWriter};
 
 use crate::domain::{PROJECT_SUBDIRS, ProjectDetail};
 use crate::error::{ManjuError, ManjuResult};
-use crate::import::zip_guard::validate_zip_archive;
+use crate::import::zip_guard::{read_zip_entry_bytes, validate_zip_archive};
 use crate::repository::db::open_and_migrate_project_db;
+use crate::security::{
+    is_symlink_or_reparse_point, validate_safe_input_path, validate_safe_output_path,
+};
 use crate::service::ManjuCore;
+
+/// RAII cleanup guard so temporary snapshot/restore directories never leak on error.
+struct DirCleanupGuard {
+    path: Option<PathBuf>,
+}
+
+impl DirCleanupGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for DirCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(p) = &self.path {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,34 +76,34 @@ impl ManjuCore {
 
         let now = Utc::now();
         let stamp = now.format("%Y%m%d_%H%M%S").to_string();
-        let default_zip = Path::new(&detail.root_path)
-            .join("backups")
-            .join(format!("backup_{stamp}.zip"));
-        let zip_path = output_path
+        let default_backups_dir = Path::new(&detail.root_path).join("backups");
+        let default_zip = default_backups_dir.join(format!("backup_{stamp}.zip"));
+        let zip_path = match output_path
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or(default_zip);
+        {
+            Some(custom) => {
+                validate_safe_output_path(custom, self.data_root(), &default_backups_dir, "zip")?
+            }
+            None => default_zip,
+        };
 
         if let Some(parent) = zip_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
 
-        // 1. Consistent WAL snapshot via VACUUM INTO
+        // 1. Consistent WAL snapshot via VACUUM INTO (with RAII cleanup guard)
         let temp_snapshot_dir = Path::new(&detail.root_path)
             .join("cache")
             .join(format!("snap_{}", Uuid::new_v4()));
         std::fs::create_dir_all(&temp_snapshot_dir)?;
+        let _snap_guard = DirCleanupGuard::new(temp_snapshot_dir.clone());
         let snapshot_db = temp_snapshot_dir.join("project.db");
         let escaped_path = snapshot_db.to_string_lossy().replace('\'', "''");
         let vacuum_sql = format!("VACUUM INTO '{escaped_path}'");
 
-        let vacuum_res = sqlx::query(&vacuum_sql).execute(&pool).await;
-        if let Err(e) = vacuum_res {
-            let _ = std::fs::remove_dir_all(&temp_snapshot_dir);
-            return Err(e.into());
-        }
+        sqlx::query(&vacuum_sql).execute(&pool).await?;
 
         // 2. Zip snapshot DB + source/ files + manifest.json (strictly NO secrets!)
         let project_root = PathBuf::from(&detail.root_path);
@@ -106,13 +131,14 @@ impl ManjuCore {
                 zip.write_all(&db_bytes)?;
                 count += 1;
 
-                // Add source/ files
+                // Add source/ files (skip symlinks / NTFS reparse points)
                 let source_dir = project_root.join("source");
-                if source_dir.is_dir() {
+                if source_dir.is_dir() && !is_symlink_or_reparse_point(&source_dir) {
                     for entry in std::fs::read_dir(&source_dir)? {
                         let entry = entry?;
                         let p = entry.path();
-                        if p.is_file()
+                        if !is_symlink_or_reparse_point(&p)
+                            && p.is_file()
                             && let Some(fname) = p.file_name().and_then(|s| s.to_str())
                         {
                             let rel = format!("source/{fname}");
@@ -171,16 +197,12 @@ impl ManjuCore {
         backup_zip_path: &str,
         override_name: Option<String>,
     ) -> ManjuResult<ProjectDetail> {
-        let zip_path = PathBuf::from(backup_zip_path);
-        if !zip_path.is_file() {
-            return Err(ManjuError::Validation(format!(
-                "备份文件不存在: {backup_zip_path}"
-            )));
-        }
+        let zip_path = validate_safe_input_path(backup_zip_path, &["zip"])?;
 
         let restore_dir_id = Uuid::new_v4().to_string();
         let target_root = self.projects_dir().join(&restore_dir_id);
         std::fs::create_dir_all(&target_root)?;
+        let mut restore_guard = DirCleanupGuard::new(target_root.clone());
         for sub in PROJECT_SUBDIRS {
             std::fs::create_dir_all(target_root.join(sub))?;
         }
@@ -193,26 +215,49 @@ impl ManjuCore {
                     .map_err(|e| ManjuError::Import(format!("无效的备份 ZIP 包: {e}")))?;
                 validate_zip_archive(&mut archive)?;
 
-                // Read manifest.json
-                let mut manifest_bytes = Vec::new();
-                archive
-                    .by_name("manifest.json")
-                    .map_err(|_| ManjuError::Import("备份包缺少 manifest.json".to_string()))?
-                    .read_to_end(&mut manifest_bytes)?;
+                // Read manifest.json using bounded zip_guard reader (blocks spoofed-header zip bombs)
+                let manifest_bytes =
+                    read_zip_entry_bytes(&mut archive, "manifest.json").map_err(|_| {
+                        ManjuError::Import("备份包缺少或无法读取 manifest.json".to_string())
+                    })?;
                 let manifest: BackupManifest = serde_json::from_slice(&manifest_bytes)
                     .map_err(|e| ManjuError::Import(format!("解析 manifest.json 失败: {e}")))?;
 
+                if !manifest.checksums.contains_key("project.db") {
+                    return Err(ManjuError::Import(
+                        "备份包 manifest.json 缺少必需的 project.db 校验条目".to_string(),
+                    ));
+                }
+
+                let mut total_restored: u64 = 0;
+                const MAX_RESTORE_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+
                 for (rel_path, expected_hash) in &manifest.checksums {
-                    if rel_path != "project.db" && !rel_path.starts_with("source/") {
+                    let is_valid_entry = if rel_path == "project.db" {
+                        true
+                    } else if let Some(fname) = rel_path.strip_prefix("source/") {
+                        !fname.is_empty()
+                            && !fname.contains('/')
+                            && !fname.contains('\\')
+                            && !fname.contains("..")
+                            && !fname.contains(':')
+                    } else {
+                        false
+                    };
+                    if !is_valid_entry {
                         return Err(ManjuError::Security(format!(
-                            "备份包包含非白名单条目: {rel_path}"
+                            "备份包包含非白名单或非法路径条目: {rel_path}"
                         )));
                     }
-                    let mut data = Vec::new();
-                    archive
-                        .by_name(rel_path)
-                        .map_err(|_| ManjuError::Import(format!("备份包缺少文件: {rel_path}")))?
-                        .read_to_end(&mut data)?;
+
+                    let data = read_zip_entry_bytes(&mut archive, rel_path)?;
+                    total_restored = total_restored.saturating_add(data.len() as u64);
+                    if total_restored > MAX_RESTORE_TOTAL_BYTES {
+                        return Err(ManjuError::Security(
+                            "备份包解压总大小超过安全上限（128 MB）".to_string(),
+                        ));
+                    }
+
                     let actual = sha256_bytes(&data);
                     if &actual != expected_hash {
                         return Err(ManjuError::Import(format!(
@@ -231,12 +276,28 @@ impl ManjuCore {
             .await
             .map_err(|e| ManjuError::Internal(e.to_string()))??;
 
-        // Open restored project.db, read its original project_id (or keep it if unique in app.db)
+        // Open restored project.db, verify integrity & UUID
         let db_path = target_root.join("project.db");
         let pool = open_and_migrate_project_db(&db_path).await?;
+        let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+            .fetch_one(&pool)
+            .await?;
+        if integrity != "ok" {
+            pool.close().await;
+            return Err(ManjuError::Import(format!(
+                "恢复的 project.db 完整性校验失败: {integrity}"
+            )));
+        }
+
         let orig_id: String = sqlx::query_scalar("SELECT id FROM projects LIMIT 1")
             .fetch_one(&pool)
             .await?;
+        if Uuid::parse_str(&orig_id).is_err() {
+            pool.close().await;
+            return Err(ManjuError::Security(format!(
+                "恢复的 project.db 中项目 ID 格式非法: {orig_id}"
+            )));
+        }
         let orig_name: String = sqlx::query_scalar("SELECT name FROM projects LIMIT 1")
             .fetch_one(&pool)
             .await?;
@@ -262,7 +323,6 @@ impl ManjuCore {
 
         if exists > 0 {
             pool.close().await;
-            let _ = std::fs::remove_dir_all(&target_root);
             return Err(ManjuError::Conflict(format!(
                 "项目 ID {orig_id}（{}）已存在于当前工作区，请先删除或备份原项目后再恢复",
                 manifest.project_name
@@ -307,6 +367,9 @@ impl ManjuCore {
         .bind(&now)
         .execute(self.app_pool())
         .await?;
+
+        restore_guard.disarm();
+        let _ = self.recover_stale_jobs(&orig_id).await;
 
         info!(project_id = %orig_id, restored_dir = %canonical_root.display(), "Restored project from backup");
         self.get_project(&orig_id).await

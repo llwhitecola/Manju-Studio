@@ -115,6 +115,16 @@ pub fn run() {
             review_export_cmds::project_backup,
             review_export_cmds::project_restore,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Manju Studio");
+        .build(tauri::generate_context!())
+        .expect("error while building Manju Studio")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event
+                && let Some(state) = app_handle.try_state::<AppState>()
+            {
+                let core = state.core.clone();
+                tauri::async_runtime::block_on(async move {
+                    core.shutdown().await;
+                });
+            }
+        });
 }

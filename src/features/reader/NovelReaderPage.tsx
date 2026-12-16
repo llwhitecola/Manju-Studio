@@ -46,17 +46,27 @@ export function NovelReaderPage() {
 
   const pageSize = 80;
 
-  async function loadChapters(selectId?: string | null) {
+  async function loadChapters(selectId?: string | null, preserveOffset = false) {
     if (!activeProject) return;
     try {
       const list = await ipc.chapterList(activeProject.id);
       setChapters(list);
+      const pendingJump = useAppStore.getState().readerJumpTarget;
+      if (!selectId && pendingJump && list.some((c) => c.id === pendingJump.chapterId)) {
+        setSelectedChapterId(pendingJump.chapterId);
+        setSegOffset(Math.floor(pendingJump.segmentIndex / pageSize) * pageSize);
+        setHighlightSegmentId(pendingJump.segmentId);
+        clearReaderJumpTarget();
+        return;
+      }
       const nextId =
         selectId && list.some((c) => c.id === selectId)
           ? selectId
           : list[0]?.id ?? null;
       setSelectedChapterId(nextId);
-      setSegOffset(0);
+      if (!preserveOffset) {
+        setSegOffset(0);
+      }
     } catch (err) {
       setLocalError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
     }
@@ -74,24 +84,32 @@ export function NovelReaderPage() {
   }, [activeProject?.id]);
 
   useEffect(() => {
-    if (!readerJumpTarget) return;
+    if (!readerJumpTarget || chapters.length === 0) return;
     setSelectedChapterId(readerJumpTarget.chapterId);
     setSegOffset(Math.floor(readerJumpTarget.segmentIndex / pageSize) * pageSize);
     setHighlightSegmentId(readerJumpTarget.segmentId);
     clearReaderJumpTarget();
-  }, [readerJumpTarget, clearReaderJumpTarget]);
+  }, [readerJumpTarget, chapters.length, clearReaderJumpTarget]);
 
   useEffect(() => {
     if (!activeProject || !selectedChapterId) {
       setPageData(null);
       return;
     }
+    let cancelled = false;
     void ipc
       .chapterGetSegments(activeProject.id, selectedChapterId, segOffset, pageSize)
-      .then(setPageData)
-      .catch((err) =>
-        setLocalError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err))
-      );
+      .then((res) => {
+        if (!cancelled) setPageData(res);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setLocalError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [activeProject, selectedChapterId, segOffset]);
 
   if (!activeProject) {

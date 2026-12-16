@@ -193,7 +193,9 @@ pub async fn build_episode_context_pack(
     let max_excerpt_chars = (model_context_tokens / 3).clamp(1500, 8000);
     let source_rows = sqlx::query(
         "SELECT chapter_number, title, content FROM chapters
-         WHERE is_ignored = 0 AND chapter_number <= ?
+         WHERE is_ignored = 0
+           AND document_id = (SELECT id FROM source_documents ORDER BY doc_version DESC LIMIT 1)
+           AND chapter_number <= ?
          ORDER BY chapter_number DESC
          LIMIT 3",
     )

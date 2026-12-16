@@ -82,19 +82,25 @@ export function App() {
 
   useEffect(() => {
     void initializeApp();
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     void ipc
       .onProjectChanged(() => {
         void refreshProjects();
       })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
       })
       .catch(() => {
         // Non-Tauri browser preview ignores Tauri event listener
       });
 
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
   }, [initializeApp, refreshProjects]);
@@ -196,17 +202,25 @@ export function App() {
               {activePage === "projects" && (
                 <ProjectListPage onOpenCreate={() => setCreateOpen(true)} />
               )}
-              {activePage === "project-settings" && <ProjectSettingsPage />}
-              {activePage === "import" && <NovelImportPage />}
-              {activePage === "reader" && <NovelReaderPage />}
-              {activePage === "analysis" && <AnalysisDashboardPage />}
-              {activePage === "bible" && <StoryBiblePage />}
-              {activePage === "adaptation" && <AdaptationPlanPage />}
-              {activePage === "script-editor" && <ScriptEditorPage />}
-              {activePage === "review" && <QualityReviewPage />}
+              {activePage === "project-settings" && (
+                <ProjectSettingsPage key={activeProject?.id ?? "none"} />
+              )}
+              {activePage === "import" && <NovelImportPage key={activeProject?.id ?? "none"} />}
+              {activePage === "reader" && <NovelReaderPage key={activeProject?.id ?? "none"} />}
+              {activePage === "analysis" && (
+                <AnalysisDashboardPage key={activeProject?.id ?? "none"} />
+              )}
+              {activePage === "bible" && <StoryBiblePage key={activeProject?.id ?? "none"} />}
+              {activePage === "adaptation" && (
+                <AdaptationPlanPage key={activeProject?.id ?? "none"} />
+              )}
+              {activePage === "script-editor" && (
+                <ScriptEditorPage key={activeProject?.id ?? "none"} />
+              )}
+              {activePage === "review" && <QualityReviewPage key={activeProject?.id ?? "none"} />}
               {activePage === "export" && <ExportCenterPage />}
               {activePage === "models" && <ModelSettingsPage />}
-              {activePage === "tasks" && <TaskCenterPage />}
+              {activePage === "tasks" && <TaskCenterPage key={activeProject?.id ?? "none"} />}
               {activePage === "settings" && (
                 <SettingsPage onOpenWizard={() => setWizardOpen(true)} />
               )}

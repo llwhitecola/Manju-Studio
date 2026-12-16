@@ -124,61 +124,81 @@ export function StoryBiblePage() {
   async function handleAddChar(e: React.FormEvent) {
     e.preventDefault();
     if (!activeProject || !newCharName.trim()) return;
-    await ipc.bibleCharacterUpsert({
-      projectId: activeProject.id,
-      name: newCharName.trim(),
-      identity: newCharIdentity.trim() || null,
-      approvalStatus: "approved",
-    });
-    setNewCharName("");
-    setNewCharIdentity("");
-    await loadAll();
+    setError(null);
+    try {
+      await ipc.bibleCharacterUpsert({
+        projectId: activeProject.id,
+        name: newCharName.trim(),
+        identity: newCharIdentity.trim() || null,
+        approvalStatus: "approved",
+      });
+      setNewCharName("");
+      setNewCharIdentity("");
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    }
   }
 
   async function handleAddWorldRule(e: React.FormEvent) {
     e.preventDefault();
     if (!activeProject || !newRuleTitle.trim()) return;
-    await ipc.bibleWorldRuleUpsert({
-      projectId: activeProject.id,
-      category: "世界规则",
-      title: newRuleTitle.trim(),
-      description: newRuleDesc.trim(),
-      approvalStatus: "approved",
-    });
-    setNewRuleTitle("");
-    setNewRuleDesc("");
-    await loadAll();
+    setError(null);
+    try {
+      await ipc.bibleWorldRuleUpsert({
+        projectId: activeProject.id,
+        category: "世界规则",
+        title: newRuleTitle.trim(),
+        description: newRuleDesc.trim(),
+        approvalStatus: "approved",
+      });
+      setNewRuleTitle("");
+      setNewRuleDesc("");
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    }
   }
 
   async function handleAddTimeline(e: React.FormEvent) {
     e.preventDefault();
     if (!activeProject || !newEventTitle.trim()) return;
-    await ipc.bibleTimelineUpsert({
-      projectId: activeProject.id,
-      title: newEventTitle.trim(),
-      storyTime: newEventTime.trim() || null,
-      narrativeOrder: (timeline.length + 1) * 10,
-      isTimeUncertain: !newEventTime.trim(),
-      approvalStatus: "approved",
-    });
-    setNewEventTitle("");
-    setNewEventTime("");
-    await loadAll();
+    setError(null);
+    try {
+      await ipc.bibleTimelineUpsert({
+        projectId: activeProject.id,
+        title: newEventTitle.trim(),
+        storyTime: newEventTime.trim() || null,
+        narrativeOrder: (timeline.length + 1) * 10,
+        isTimeUncertain: !newEventTime.trim(),
+        approvalStatus: "approved",
+      });
+      setNewEventTitle("");
+      setNewEventTime("");
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    }
   }
 
   async function handleAddForeshadowing(e: React.FormEvent) {
     e.preventDefault();
     if (!activeProject || !newFsTitle.trim()) return;
-    await ipc.bibleForeshadowingUpsert({
-      projectId: activeProject.id,
-      title: newFsTitle.trim(),
-      description: newFsDesc.trim(),
-      status: "open",
-      approvalStatus: "approved",
-    });
-    setNewFsTitle("");
-    setNewFsDesc("");
-    await loadAll();
+    setError(null);
+    try {
+      await ipc.bibleForeshadowingUpsert({
+        projectId: activeProject.id,
+        title: newFsTitle.trim(),
+        description: newFsDesc.trim(),
+        status: "open",
+        approvalStatus: "approved",
+      });
+      setNewFsTitle("");
+      setNewFsDesc("");
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    }
   }
 
   return (

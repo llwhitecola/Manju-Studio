@@ -196,9 +196,9 @@ impl AiProvider for OpenAiCompatibleProvider {
 
         if request.stream {
             let mut stream = resp.bytes_stream();
-            let mut line_buf = String::new();
+            let mut byte_buf: Vec<u8> = Vec::new();
 
-            loop {
+            'stream_loop: loop {
                 let next_item = tokio::select! {
                     _ = cancel.cancelled() => {
                         return Err(ManjuError::Cancelled("AI 流式生成已取消".to_string()));
@@ -211,58 +211,22 @@ impl AiProvider for OpenAiCompatibleProvider {
                 };
                 let bytes = chunk_res
                     .map_err(|e| ManjuError::Provider(format!("读取 SSE 流式数据失败: {e}")))?;
-                line_buf.push_str(&String::from_utf8_lossy(&bytes));
+                byte_buf.extend_from_slice(&bytes);
 
-                while let Some(nl_pos) = line_buf.find('\n') {
-                    let raw_line = line_buf[..nl_pos].trim().to_string();
-                    line_buf.drain(..=nl_pos);
-                    let Some(data) = raw_line.strip_prefix("data:") else {
-                        continue;
-                    };
-                    let data = data.trim();
-                    if data.is_empty() {
-                        continue;
+                while let Some(nl_pos) = byte_buf.iter().position(|&b| b == b'\n') {
+                    let line_bytes: Vec<u8> = byte_buf.drain(..=nl_pos).collect();
+                    let raw_line = String::from_utf8_lossy(&line_bytes).trim().to_string();
+                    if process_sse_line(&raw_line, &mut full_content, &mut usage, &chunks).await {
+                        break 'stream_loop;
                     }
-                    if data == "[DONE]" {
-                        if let Some(tx) = &chunks {
-                            let _ = tx
-                                .send(AiChunk {
-                                    delta: String::new(),
-                                    done: true,
-                                })
-                                .await;
-                        }
-                        break;
-                    }
-                    if let Ok(val) = serde_json::from_str::<Value>(data) {
-                        if let Some(delta) = val
-                            .get("choices")
-                            .and_then(Value::as_array)
-                            .and_then(|a| a.first())
-                            .and_then(|c| c.get("delta"))
-                            .and_then(|d| d.get("content"))
-                            .and_then(Value::as_str)
-                            && !delta.is_empty()
-                        {
-                            full_content.push_str(delta);
-                            if let Some(tx) = &chunks {
-                                let _ = tx
-                                    .send(AiChunk {
-                                        delta: delta.to_string(),
-                                        done: false,
-                                    })
-                                    .await;
-                            }
-                        }
-                        if let Some(u) = val.get("usage") {
-                            usage.input_tokens =
-                                u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
-                            usage.output_tokens = u
-                                .get("completion_tokens")
-                                .and_then(Value::as_u64)
-                                .unwrap_or(0);
-                        }
-                    }
+                }
+            }
+
+            if !byte_buf.is_empty() {
+                let trailing = String::from_utf8_lossy(&byte_buf).trim().to_string();
+                if !trailing.is_empty() {
+                    let _ =
+                        process_sse_line(&trailing, &mut full_content, &mut usage, &chunks).await;
                 }
             }
         } else {
@@ -306,4 +270,60 @@ impl AiProvider for OpenAiCompatibleProvider {
             model: request.model,
         })
     }
+}
+
+/// Returns `true` when `[DONE]` sentinel is encountered.
+async fn process_sse_line(
+    raw_line: &str,
+    full_content: &mut String,
+    usage: &mut TokenUsage,
+    chunks: &Option<mpsc::Sender<AiChunk>>,
+) -> bool {
+    let Some(data) = raw_line.strip_prefix("data:") else {
+        return false;
+    };
+    let data = data.trim();
+    if data.is_empty() {
+        return false;
+    }
+    if data == "[DONE]" {
+        if let Some(tx) = chunks {
+            let _ = tx
+                .send(AiChunk {
+                    delta: String::new(),
+                    done: true,
+                })
+                .await;
+        }
+        return true;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(data) {
+        if let Some(delta) = val
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(|c| c.get("delta"))
+            .and_then(|d| d.get("content"))
+            .and_then(Value::as_str)
+            && !delta.is_empty()
+        {
+            full_content.push_str(delta);
+            if let Some(tx) = chunks {
+                let _ = tx
+                    .send(AiChunk {
+                        delta: delta.to_string(),
+                        done: false,
+                    })
+                    .await;
+            }
+        }
+        if let Some(u) = val.get("usage") {
+            usage.input_tokens = u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
+            usage.output_tokens = u
+                .get("completion_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+        }
+    }
+    false
 }

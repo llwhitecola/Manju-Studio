@@ -3,7 +3,7 @@ import { Activity, ChevronDown, ChevronRight, Pause, Play, RefreshCw, RotateCcw,
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { ipc } from "@/lib/ipc/client";
+import { ipc, IpcError } from "@/lib/ipc/client";
 import type { JobStepDto } from "@/lib/ipc/types";
 import { formatIsoTime } from "@/lib/utils";
 import { useAppStore } from "@/stores/useAppStore";
@@ -15,6 +15,17 @@ export function TaskCenterPage() {
 
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
   const [stepsMap, setStepsMap] = useState<Record<string, JobStepDto[]>>({});
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  async function runJobAction(fn: () => Promise<unknown>) {
+    setActionError(null);
+    try {
+      await fn();
+      await refreshJobs();
+    } catch (err) {
+      setActionError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    }
+  }
 
   async function toggleSteps(jobId: string) {
     if (!activeProject) return;
@@ -43,6 +54,11 @@ export function TaskCenterPage() {
       </div>
 
       <Card>
+        {actionError && (
+          <div className="mx-6 mt-4 rounded-md border border-destructive/40 bg-destructive/15 px-3 py-2 text-xs text-red-200">
+            {actionError}
+          </div>
+        )}
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-sm">
             <Activity className="h-4 w-4 text-primary" />
@@ -91,9 +107,7 @@ export function TaskCenterPage() {
                           <Button
                             size="sm"
                             variant="outline"
-                            onClick={() =>
-                              void ipc.jobPause(activeProject.id, job.id).then(refreshJobs)
-                            }
+                            onClick={() => void runJobAction(() => ipc.jobPause(activeProject.id, job.id))}
                           >
                             <Pause className="h-3 w-3" />
                             暂停
@@ -102,9 +116,7 @@ export function TaskCenterPage() {
                         {(job.status === "paused" || job.status === "pending") && (
                           <Button
                             size="sm"
-                            onClick={() =>
-                              void ipc.jobResume(activeProject.id, job.id).then(refreshJobs)
-                            }
+                            onClick={() => void runJobAction(() => ipc.jobResume(activeProject.id, job.id))}
                           >
                             <Play className="h-3 w-3" />
                             继续
@@ -114,9 +126,7 @@ export function TaskCenterPage() {
                           <Button
                             size="sm"
                             variant="secondary"
-                            onClick={() =>
-                              void ipc.jobRetry(activeProject.id, job.id).then(refreshJobs)
-                            }
+                            onClick={() => void runJobAction(() => ipc.jobRetry(activeProject.id, job.id))}
                           >
                             <RotateCcw className="h-3 w-3" />
                             重试失败步
@@ -128,9 +138,7 @@ export function TaskCenterPage() {
                           <Button
                             size="sm"
                             variant="destructive"
-                            onClick={() =>
-                              void ipc.jobCancel(activeProject.id, job.id).then(refreshJobs)
-                            }
+                            onClick={() => void runJobAction(() => ipc.jobCancel(activeProject.id, job.id))}
                           >
                             <Square className="h-3 w-3" />
                             取消

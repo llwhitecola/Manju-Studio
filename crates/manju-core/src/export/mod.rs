@@ -1,7 +1,7 @@
 pub mod backup;
 
 use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use chrono::Utc;
 use docx_rs::{BreakType, Docx, Paragraph, Run, RunFonts};
@@ -77,17 +77,21 @@ impl ManjuCore {
         let stamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
         let default_name =
             format!("manju_{:?}_{stamp}.{}", req.scope, req.format.extension()).to_lowercase();
-        let out_path = req
+        let default_exports_dir = Path::new(&project.root_path).join("exports");
+        let out_path = match req
             .output_path
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                Path::new(&project.root_path)
-                    .join("exports")
-                    .join(default_name)
-            });
+        {
+            Some(custom) => crate::security::validate_safe_output_path(
+                custom,
+                self.data_root(),
+                &default_exports_dir,
+                req.format.extension(),
+            )?,
+            None => default_exports_dir.join(default_name),
+        };
 
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)?;

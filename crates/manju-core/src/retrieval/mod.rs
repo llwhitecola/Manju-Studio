@@ -26,6 +26,7 @@ pub async fn search_segments(
              JOIN chapters c ON c.id = s.chapter_id
              WHERE source_segments_fts MATCH ?1
                AND (?2 IS NULL OR s.chapter_id = ?2)
+               AND (?2 IS NOT NULL OR c.document_id = (SELECT id FROM source_documents ORDER BY doc_version DESC LIMIT 1))
              ORDER BY bm25(source_segments_fts), c.chapter_number ASC, s.segment_index ASC
              LIMIT ?3",
         )
@@ -63,6 +64,7 @@ pub async fn search_segments(
              JOIN chapters c ON c.id = s.chapter_id
              WHERE s.content LIKE ?1 ESCAPE '\\'
                AND (?2 IS NULL OR s.chapter_id = ?2)
+               AND (?2 IS NOT NULL OR c.document_id = (SELECT id FROM source_documents ORDER BY doc_version DESC LIMIT 1))
              ORDER BY c.chapter_number ASC, s.segment_index ASC
              LIMIT ?3",
         )
