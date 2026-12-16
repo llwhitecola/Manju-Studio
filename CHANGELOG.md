@@ -3,6 +3,7 @@
 ## V1.0.0（2026-12-16）— 正式发布版
 - **Stage 8（Windows 发布与稳定性）**：
   - 升级版本号至 `1.0.0`，配置 Windows x64 NSIS 安装程序（简体中文向导、`currentUser` 安装模式、WebView2 Runtime 策略）。
+  - 发布安装包：`ManjuStudio-1.0.0-x64-setup.exe`（SHA-256: `5a43bdb45861baa4c438a3ab1c3399ae476905bb179819aa9fab5be21da87b57`）。
   - 新增 **首次启动向导**（数据目录展示、隐私模式选择、模型配置引导）与 **软件设置与运行诊断页**。
   - 新增离线无模型全链路与 Ollama 断连容错自动化稳定性测试。
   - 完成用户使用手册（`docs/USER_MANUAL.md`）、更新日志（`CHANGELOG.md`）与已知问题列表（`docs/KNOWN_ISSUES.md`）。

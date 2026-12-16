@@ -1,4 +1,4 @@
-# Manju Studio V1.0 — 用户使用手册
+# Manju Studio V1.0.0 — 用户使用手册
 
 欢迎使用 **Manju Studio**（AI 小说改编与漫剧剧本工作站）。本手册介绍从安装部署到完成连续 1～3 分钟漫剧分集剧本导出的完整操作流程。
 
@@ -8,7 +8,7 @@
 
 - **操作系统**：Windows 10 / 11 64-bit（x86_64）
 - **运行时依赖**：Microsoft Edge WebView2 Runtime（Windows 11 默认内置；安装程序默认使用 `downloadBootstrapper` 在缺失时自动引导安装；如需完全离线部署，可将 `tauri.conf.json` 中的 `webviewInstallMode` 改为 `embedBootstrapper` 或 `fixedRuntime` 后重新打包）
-- **安装包**：运行 `Manju Studio_1.0.0_x64-setup.exe` 按简体中文向导完成当前用户安装。
+- **安装包**：从 [GitHub Releases](https://github.com/llwhitecola/Manju-Studio/releases) 下载 `ManjuStudio-1.0.0-x64-setup.exe`（本地 `npm run tauri build` 生成文件位于 `target/release/bundle/nsis/Manju Studio_1.0.0_x64-setup.exe`），按简体中文向导完成当前用户安装。
 
 ---
 
