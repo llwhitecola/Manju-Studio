@@ -2,12 +2,21 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { z } from "zod";
 import {
+  AiRunRawOutputDtoSchema,
+  AnalysisDashboardDtoSchema,
   AppBootstrapInfoSchema,
   AppErrorDtoSchema,
+  BookAnalysisDtoSchema,
+  ChapterAnalysisDetailDtoSchema,
   ChapterSegmentsPageSchema,
   ChapterSummaryDtoSchema,
+  CharacterDtoSchema,
   CreateProjectInputSchema,
+  EvidenceItemDtoSchema,
+  FactionDtoSchema,
+  ForeshadowingDtoSchema,
   ImportPreviewResultSchema,
+  JobStepDtoSchema,
   JobSummarySchema,
   ModelInfoSchema,
   ModelProfileDetailSchema,
@@ -16,18 +25,31 @@ import {
   ProjectDetailSchema,
   ProjectSummarySchema,
   ProviderHealthSchema,
+  RelationshipDtoSchema,
   SearchHitDtoSchema,
   SourceDocumentSummarySchema,
   TaskRouteDtoSchema,
+  TimelineEventDtoSchema,
   UpdateProjectInputSchema,
+  WorldRuleDtoSchema,
+  type AiRunRawOutputDto,
   type AiTaskType,
+  type AnalysisDashboardDto,
   type AppBootstrapInfo,
   type AppErrorDto,
+  type ApprovalStatus,
+  type BookAnalysisDto,
+  type ChapterAnalysisDetailDto,
   type ChapterSegmentsPage,
   type ChapterSummaryDto,
+  type CharacterDto,
   type CreateProjectInput,
+  type EvidenceItemDto,
+  type FactionDto,
+  type ForeshadowingDto,
   type ImportPreviewResult,
   type ImportProgressEvent,
+  type JobStepDto,
   type JobSummary,
   type ModelInfo,
   type ModelProfileDetail,
@@ -38,10 +60,13 @@ import {
   type ProjectSummary,
   type ProviderHealth,
   type ProviderType,
+  type RelationshipDto,
   type SearchHitDto,
   type SourceDocumentSummary,
   type TaskRouteDto,
+  type TimelineEventDto,
   type UpdateProjectInput,
+  type WorldRuleDto,
 } from "./types";
 
 export class IpcError extends Error {
@@ -319,6 +344,183 @@ export const ipc = {
       { projectId, query, chapterId: chapterId ?? null, limit },
       z.array(SearchHitDtoSchema)
     ),
+
+  analysisDashboardGet: (projectId: string): Promise<AnalysisDashboardDto> =>
+    callCommand("analysis_dashboard_get", { projectId }, AnalysisDashboardDtoSchema),
+
+  analysisStart: (
+    projectId: string,
+    chapterIds?: string[] | null,
+    forceRerun = false
+  ): Promise<JobSummary> =>
+    callCommand(
+      "analysis_start",
+      { projectId, chapterIds: chapterIds ?? null, forceRerun },
+      JobSummarySchema
+    ),
+
+  jobResume: (projectId: string, jobId: string): Promise<JobSummary> =>
+    callCommand("job_resume", { projectId, jobId }, JobSummarySchema),
+
+  jobPause: (projectId: string, jobId: string): Promise<JobSummary> =>
+    callCommand("job_pause", { projectId, jobId }, JobSummarySchema),
+
+  jobCancel: (projectId: string, jobId: string): Promise<JobSummary> =>
+    callCommand("job_cancel", { projectId, jobId }, JobSummarySchema),
+
+  jobRetry: (projectId: string, jobId: string): Promise<JobSummary> =>
+    callCommand("job_retry", { projectId, jobId }, JobSummarySchema),
+
+  jobStepsList: (projectId: string, jobId: string): Promise<JobStepDto[]> =>
+    callCommand("job_steps_list", { projectId, jobId }, z.array(JobStepDtoSchema)),
+
+  analysisChapterDetail: (
+    projectId: string,
+    chapterId: string
+  ): Promise<ChapterAnalysisDetailDto | null> =>
+    callCommand(
+      "analysis_chapter_detail",
+      { projectId, chapterId },
+      ChapterAnalysisDetailDtoSchema.nullable()
+    ),
+
+  analysisCrossChapterMerge: (projectId: string): Promise<number> =>
+    callCommand("analysis_cross_chapter_merge", { projectId }, z.number()),
+
+  analysisBookSynthesize: (projectId: string): Promise<BookAnalysisDto> =>
+    callCommand("analysis_book_synthesize", { projectId }, BookAnalysisDtoSchema),
+
+  analysisBookGet: (projectId: string): Promise<BookAnalysisDto | null> =>
+    callCommand("analysis_book_get", { projectId }, BookAnalysisDtoSchema.nullable()),
+
+  aiRunsList: (projectId: string, limit = 20): Promise<AiRunRawOutputDto[]> =>
+    callCommand("ai_runs_list", { projectId, limit }, z.array(AiRunRawOutputDtoSchema)),
+
+  bibleCharactersList: (projectId: string): Promise<CharacterDto[]> =>
+    callCommand("bible_characters_list", { projectId }, z.array(CharacterDtoSchema)),
+
+  bibleCharacterUpsert: (input: {
+    projectId: string;
+    id?: string | null;
+    name: string;
+    aliases?: string[];
+    gender?: string | null;
+    age?: string | null;
+    identity?: string | null;
+    description?: string;
+    personality?: string;
+    background?: string;
+    abilities?: string;
+    motivation?: string;
+    goal?: string;
+    growthArc?: string;
+    appearance?: string;
+    currentStatus?: string;
+    approvalStatus?: ApprovalStatus;
+  }): Promise<CharacterDto> =>
+    callCommand("bible_character_upsert", { input }, CharacterDtoSchema),
+
+  bibleRelationshipsList: (projectId: string): Promise<RelationshipDto[]> =>
+    callCommand("bible_relationships_list", { projectId }, z.array(RelationshipDtoSchema)),
+
+  bibleRelationshipUpsert: (input: {
+    projectId: string;
+    id?: string | null;
+    sourceCharacterId: string;
+    targetCharacterId: string;
+    relationshipType: string;
+    description?: string;
+    validFromChapter?: number | null;
+    validToChapter?: number | null;
+    approvalStatus?: ApprovalStatus;
+  }): Promise<RelationshipDto> =>
+    callCommand("bible_relationship_upsert", { input }, RelationshipDtoSchema),
+
+  bibleWorldRulesList: (projectId: string): Promise<WorldRuleDto[]> =>
+    callCommand("bible_world_rules_list", { projectId }, z.array(WorldRuleDtoSchema)),
+
+  bibleWorldRuleUpsert: (input: {
+    projectId: string;
+    id?: string | null;
+    category: string;
+    title: string;
+    description?: string;
+    scope?: string;
+    limitations?: string;
+    approvalStatus?: ApprovalStatus;
+  }): Promise<WorldRuleDto> =>
+    callCommand("bible_world_rule_upsert", { input }, WorldRuleDtoSchema),
+
+  bibleFactionsList: (projectId: string): Promise<FactionDto[]> =>
+    callCommand("bible_factions_list", { projectId }, z.array(FactionDtoSchema)),
+
+  bibleFactionUpsert: (input: {
+    projectId: string;
+    id?: string | null;
+    name: string;
+    description?: string;
+    approvalStatus?: ApprovalStatus;
+  }): Promise<FactionDto> =>
+    callCommand("bible_faction_upsert", { input }, FactionDtoSchema),
+
+  bibleTimelineList: (projectId: string): Promise<TimelineEventDto[]> =>
+    callCommand("bible_timeline_list", { projectId }, z.array(TimelineEventDtoSchema)),
+
+  bibleTimelineUpsert: (input: {
+    projectId: string;
+    id?: string | null;
+    title: string;
+    description?: string;
+    storyTime?: string | null;
+    narrativeOrder: number;
+    isTimeUncertain?: boolean;
+    approvalStatus?: ApprovalStatus;
+  }): Promise<TimelineEventDto> =>
+    callCommand("bible_timeline_upsert", { input }, TimelineEventDtoSchema),
+
+  bibleForeshadowingList: (projectId: string): Promise<ForeshadowingDto[]> =>
+    callCommand("bible_foreshadowing_list", { projectId }, z.array(ForeshadowingDtoSchema)),
+
+  bibleForeshadowingUpsert: (input: {
+    projectId: string;
+    id?: string | null;
+    title: string;
+    description?: string;
+    firstChapterId?: string | null;
+    payoffChapterId?: string | null;
+    status?: string;
+    approvalStatus?: ApprovalStatus;
+  }): Promise<ForeshadowingDto> =>
+    callCommand("bible_foreshadowing_upsert", { input }, ForeshadowingDtoSchema),
+
+  bibleEntitySetApproval: async (
+    projectId: string,
+    entityType: string,
+    entityId: string,
+    status: ApprovalStatus
+  ): Promise<void> => {
+    try {
+      await invoke("bible_entity_set_approval", { projectId, entityType, entityId, status });
+    } catch (err) {
+      throw normalizeIpcError(err);
+    }
+  },
+
+  bibleEvidenceList: (
+    projectId: string,
+    targetType: string,
+    targetId: string
+  ): Promise<EvidenceItemDto[]> =>
+    callCommand(
+      "bible_evidence_list",
+      { projectId, targetType, targetId },
+      z.array(EvidenceItemDtoSchema)
+    ),
+
+  onJobStatusChanged: (handler: (jobId: string) => void): Promise<UnlistenFn> =>
+    listen<string>("job:status_changed", (event) => {
+      handler(event.payload);
+    }),
 
   onProjectChanged: (handler: (payload: { action: string; projectId: string }) => void): Promise<UnlistenFn> =>
     listen<{ action: string; projectId: string }>("project:changed", (event) => {

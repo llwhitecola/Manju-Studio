@@ -24,6 +24,8 @@ import { useAppStore } from "@/stores/useAppStore";
 export function NovelReaderPage() {
   const activeProject = useAppStore((s) => s.activeProject);
   const setActivePage = useAppStore((s) => s.setActivePage);
+  const readerJumpTarget = useAppStore((s) => s.readerJumpTarget);
+  const clearReaderJumpTarget = useAppStore((s) => s.clearReaderJumpTarget);
 
   const [chapters, setChapters] = useState<ChapterSummaryDto[]>([]);
   const [selectedChapterId, setSelectedChapterId] = useState<string | null>(null);
@@ -70,6 +72,14 @@ export function NovelReaderPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProject?.id]);
+
+  useEffect(() => {
+    if (!readerJumpTarget) return;
+    setSelectedChapterId(readerJumpTarget.chapterId);
+    setSegOffset(Math.floor(readerJumpTarget.segmentIndex / pageSize) * pageSize);
+    setHighlightSegmentId(readerJumpTarget.segmentId);
+    clearReaderJumpTarget();
+  }, [readerJumpTarget, clearReaderJumpTarget]);
 
   useEffect(() => {
     if (!activeProject || !selectedChapterId) {

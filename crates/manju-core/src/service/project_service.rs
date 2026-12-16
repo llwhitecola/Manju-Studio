@@ -8,6 +8,7 @@ use tokio::sync::RwLock;
 use tracing::{info, warn};
 use uuid::Uuid;
 
+use crate::analysis::JobControlRegistry;
 use crate::domain::{
     AppBootstrapInfo, CreateProjectInput, DeleteProjectInput, FidelityLevel, JobSummary,
     ListProjectsQuery, ModelProfileSummary, PROJECT_SUBDIRS, PrivacyMode, ProjectDetail,
@@ -31,6 +32,7 @@ pub struct ManjuCore {
     app_pool: SqlitePool,
     project_pools: Arc<RwLock<HashMap<String, SqlitePool>>>,
     staged_previews: Arc<RwLock<HashMap<String, StagedImportPreview>>>,
+    job_controls: Arc<JobControlRegistry>,
     fts5_trigram_ready: bool,
 }
 
@@ -89,8 +91,13 @@ impl ManjuCore {
             app_pool,
             project_pools: Arc::new(RwLock::new(HashMap::new())),
             staged_previews: Arc::new(RwLock::new(HashMap::new())),
+            job_controls: Arc::new(JobControlRegistry::default()),
             fts5_trigram_ready,
         })
+    }
+
+    pub fn job_controls(&self) -> &JobControlRegistry {
+        &self.job_controls
     }
 
     pub fn secret_store(&self) -> &SecretStore {
@@ -558,7 +565,22 @@ impl ManjuCore {
         atx.commit().await?;
 
         if validated.exists() {
-            std::fs::remove_dir_all(&validated)?;
+            let mut last_err = None;
+            for _ in 0..8 {
+                match std::fs::remove_dir_all(&validated) {
+                    Ok(()) => {
+                        last_err = None;
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = Some(e);
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                }
+            }
+            if let Some(e) = last_err {
+                return Err(e.into());
+            }
         }
 
         info!(project_id = %input.id, "Deleted project after explicit confirmation");

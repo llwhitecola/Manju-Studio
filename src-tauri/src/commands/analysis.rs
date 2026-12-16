@@ -1,0 +1,200 @@
+use manju_core::{
+    AiRunRawOutputDto, AnalysisDashboardDto, AppErrorDto, BookAnalysisDto,
+    ChapterAnalysisDetailDto, JobStepDto, JobSummary,
+};
+use tauri::{AppHandle, Emitter, State};
+
+use crate::app_state::AppState;
+
+#[tauri::command]
+pub async fn analysis_dashboard_get(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<AnalysisDashboardDto, AppErrorDto> {
+    let _ = state.core.recover_stale_jobs(&project_id).await;
+    state
+        .core
+        .get_analysis_dashboard(&project_id)
+        .await
+        .map_err(|e| e.to_dto())
+}
+
+#[tauri::command]
+pub async fn analysis_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    chapter_ids: Option<Vec<String>>,
+    force_rerun: Option<bool>,
+) -> Result<JobSummary, AppErrorDto> {
+    let job = state
+        .core
+        .enqueue_novel_analysis_job(&project_id, chapter_ids, force_rerun.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_dto())?;
+
+    let core = state.core.clone();
+    let pid = project_id.clone();
+    let jid = job.id.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = core.run_analysis_job(&pid, &jid).await;
+        let _ = app.emit("job:status_changed", &jid);
+    });
+
+    Ok(job)
+}
+
+#[tauri::command]
+pub async fn job_resume(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    job_id: String,
+) -> Result<JobSummary, AppErrorDto> {
+    let job = state
+        .core
+        .get_job_summary(&project_id, &job_id)
+        .await
+        .map_err(|e| e.to_dto())?;
+
+    let core = state.core.clone();
+    let pid = project_id.clone();
+    let jid = job_id.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = core.run_analysis_job(&pid, &jid).await;
+        let _ = app.emit("job:status_changed", &jid);
+    });
+
+    Ok(job)
+}
+
+#[tauri::command]
+pub async fn job_pause(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    job_id: String,
+) -> Result<JobSummary, AppErrorDto> {
+    let res = state
+        .core
+        .pause_job(&project_id, &job_id)
+        .await
+        .map_err(|e| e.to_dto())?;
+    let _ = app.emit("job:status_changed", &job_id);
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn job_cancel(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    job_id: String,
+) -> Result<JobSummary, AppErrorDto> {
+    let res = state
+        .core
+        .cancel_job(&project_id, &job_id)
+        .await
+        .map_err(|e| e.to_dto())?;
+    let _ = app.emit("job:status_changed", &job_id);
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn job_retry(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    job_id: String,
+) -> Result<JobSummary, AppErrorDto> {
+    let job = state
+        .core
+        .reset_failed_steps_for_retry(&project_id, &job_id)
+        .await
+        .map_err(|e| e.to_dto())?;
+
+    let core = state.core.clone();
+    let pid = project_id.clone();
+    let jid = job_id.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = core.run_analysis_job(&pid, &jid).await;
+        let _ = app.emit("job:status_changed", &jid);
+    });
+
+    Ok(job)
+}
+
+#[tauri::command]
+pub async fn job_steps_list(
+    state: State<'_, AppState>,
+    project_id: String,
+    job_id: String,
+) -> Result<Vec<JobStepDto>, AppErrorDto> {
+    state
+        .core
+        .list_job_steps(&project_id, &job_id)
+        .await
+        .map_err(|e| e.to_dto())
+}
+
+#[tauri::command]
+pub async fn analysis_chapter_detail(
+    state: State<'_, AppState>,
+    project_id: String,
+    chapter_id: String,
+) -> Result<Option<ChapterAnalysisDetailDto>, AppErrorDto> {
+    state
+        .core
+        .get_chapter_analysis_detail(&project_id, &chapter_id)
+        .await
+        .map_err(|e| e.to_dto())
+}
+
+#[tauri::command]
+pub async fn analysis_cross_chapter_merge(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<usize, AppErrorDto> {
+    state
+        .core
+        .run_cross_chapter_merge(&project_id)
+        .await
+        .map_err(|e| e.to_dto())
+}
+
+#[tauri::command]
+pub async fn analysis_book_synthesize(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<BookAnalysisDto, AppErrorDto> {
+    state
+        .core
+        .run_book_synthesis(&project_id)
+        .await
+        .map_err(|e| e.to_dto())
+}
+
+#[tauri::command]
+pub async fn analysis_book_get(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Option<BookAnalysisDto>, AppErrorDto> {
+    state
+        .core
+        .get_latest_book_analysis(&project_id)
+        .await
+        .map_err(|e| e.to_dto())
+}
+
+#[tauri::command]
+pub async fn ai_runs_list(
+    state: State<'_, AppState>,
+    project_id: String,
+    limit: Option<i64>,
+) -> Result<Vec<AiRunRawOutputDto>, AppErrorDto> {
+    state
+        .core
+        .list_recent_ai_runs(&project_id, limit)
+        .await
+        .map_err(|e| e.to_dto())
+}

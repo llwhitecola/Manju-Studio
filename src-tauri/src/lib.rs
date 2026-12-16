@@ -8,7 +8,8 @@ use tracing::info;
 
 use crate::app_state::AppState;
 use crate::commands::{
-    app as app_cmds, import as import_cmds, model as model_cmds, project as project_cmds,
+    analysis as analysis_cmds, app as app_cmds, bible as bible_cmds, import as import_cmds,
+    model as model_cmds, project as project_cmds,
 };
 use crate::platform::{logging, paths};
 
@@ -62,6 +63,32 @@ pub fn run() {
             model_cmds::model_profile_list_remote_models,
             model_cmds::task_route_get_all,
             model_cmds::task_route_update,
+            analysis_cmds::analysis_dashboard_get,
+            analysis_cmds::analysis_start,
+            analysis_cmds::job_resume,
+            analysis_cmds::job_pause,
+            analysis_cmds::job_cancel,
+            analysis_cmds::job_retry,
+            analysis_cmds::job_steps_list,
+            analysis_cmds::analysis_chapter_detail,
+            analysis_cmds::analysis_cross_chapter_merge,
+            analysis_cmds::analysis_book_synthesize,
+            analysis_cmds::analysis_book_get,
+            analysis_cmds::ai_runs_list,
+            bible_cmds::bible_characters_list,
+            bible_cmds::bible_character_upsert,
+            bible_cmds::bible_relationships_list,
+            bible_cmds::bible_relationship_upsert,
+            bible_cmds::bible_world_rules_list,
+            bible_cmds::bible_world_rule_upsert,
+            bible_cmds::bible_factions_list,
+            bible_cmds::bible_faction_upsert,
+            bible_cmds::bible_timeline_list,
+            bible_cmds::bible_timeline_upsert,
+            bible_cmds::bible_foreshadowing_list,
+            bible_cmds::bible_foreshadowing_upsert,
+            bible_cmds::bible_entity_set_approval,
+            bible_cmds::bible_evidence_list,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Manju Studio");

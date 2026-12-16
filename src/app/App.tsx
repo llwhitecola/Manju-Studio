@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import {
   Activity,
   AlertCircle,
+  BookMarked,
   BookOpen,
   BookText,
+  BrainCircuit,
   Cpu,
   FileUp,
   FolderKanban,
@@ -14,6 +16,8 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { AnalysisDashboardPage } from "@/features/analysis/AnalysisDashboardPage";
+import { StoryBiblePage } from "@/features/bible/StoryBiblePage";
 import { DashboardPage } from "@/features/dashboard/DashboardPage";
 import { NovelImportPage } from "@/features/import/NovelImportPage";
 import { ModelSettingsPage } from "@/features/models/ModelSettingsPage";
@@ -32,6 +36,8 @@ const NAV_ITEMS: Array<{ id: NavPage; label: string; icon: typeof LayoutDashboar
   { id: "project-settings", label: "项目详情与设置", icon: Settings2 },
   { id: "import", label: "小说导入", icon: FileUp },
   { id: "reader", label: "章节阅读器", icon: BookText },
+  { id: "analysis", label: "小说分析", icon: BrainCircuit },
+  { id: "bible", label: "小说圣经", icon: BookMarked },
   { id: "models", label: "模型管理", icon: Cpu },
   { id: "tasks", label: "AI 任务中心", icon: Activity },
 ];
@@ -170,6 +176,8 @@ export function App() {
               {activePage === "project-settings" && <ProjectSettingsPage />}
               {activePage === "import" && <NovelImportPage />}
               {activePage === "reader" && <NovelReaderPage />}
+              {activePage === "analysis" && <AnalysisDashboardPage />}
+              {activePage === "bible" && <StoryBiblePage />}
               {activePage === "models" && <ModelSettingsPage />}
               {activePage === "tasks" && <TaskCenterPage />}
             </div>

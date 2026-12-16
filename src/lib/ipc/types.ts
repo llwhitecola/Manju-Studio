@@ -342,3 +342,207 @@ export const AI_TASK_LABELS: Record<AiTaskType, { label: string; hint: string }>
   episode_script: { label: "正式分集剧本", hint: "默认建议：高能力云端模型" },
   quality_review: { label: "质量与一致性审核", hint: "默认建议：本地初检 + 云端复核" },
 };
+
+export const ApprovalStatusSchema = z.enum([
+  "pending",
+  "approved",
+  "modified",
+  "rejected",
+  "conflict",
+]);
+export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
+
+export const APPROVAL_LABELS: Record<ApprovalStatus, string> = {
+  pending: "待审核",
+  approved: "已确认",
+  modified: "已修改",
+  rejected: "已驳回",
+  conflict: "存在冲突",
+};
+
+export const EvidenceItemDtoSchema = z.object({
+  id: z.string(),
+  targetType: z.string(),
+  targetId: z.string(),
+  evidenceType: z.string(),
+  quote: z.string(),
+  chapterId: z.string(),
+  chapterNumber: z.number(),
+  chapterTitle: z.string(),
+  segmentId: z.string(),
+  segmentIndex: z.number(),
+  isVerified: z.boolean(),
+  confidence: z.number(),
+});
+export type EvidenceItemDto = z.infer<typeof EvidenceItemDtoSchema>;
+
+export const ChapterAnalysisDetailDtoSchema = z.object({
+  id: z.string(),
+  chapterId: z.string(),
+  chapterNumber: z.number(),
+  chapterTitle: z.string(),
+  summary: z.string(),
+  events: z.unknown(),
+  characters: z.unknown(),
+  locations: z.unknown(),
+  foreshadowing: z.unknown(),
+  worldInfo: z.unknown(),
+  props: z.unknown(),
+  modelId: z.string().nullable(),
+  analysisVersion: z.number(),
+  status: ApprovalStatusSchema,
+  updatedAt: z.string(),
+});
+export type ChapterAnalysisDetailDto = z.infer<typeof ChapterAnalysisDetailDtoSchema>;
+
+export const BookAnalysisDtoSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  synopsis: z.string(),
+  coreTheme: z.string(),
+  mainStoryline: z.string(),
+  subplots: z.unknown(),
+  characterArcs: z.unknown(),
+  worldOverview: z.string(),
+  factionDynamics: z.string(),
+  turningPoints: z.unknown(),
+  climaxAnalysis: z.string(),
+  endingAnalysis: z.string(),
+  foreshadowingOverview: z.unknown(),
+  modelId: z.string().nullable(),
+  analysisVersion: z.number(),
+  approvalStatus: ApprovalStatusSchema,
+  updatedAt: z.string(),
+});
+export type BookAnalysisDto = z.infer<typeof BookAnalysisDtoSchema>;
+
+export const AnalysisDashboardDtoSchema = z.object({
+  totalChapters: z.number(),
+  analyzedChapters: z.number(),
+  failedChapters: z.number(),
+  pendingChapters: z.number(),
+  characterCount: z.number(),
+  relationshipCount: z.number(),
+  worldRuleCount: z.number(),
+  factionCount: z.number(),
+  timelineCount: z.number(),
+  foreshadowingCount: z.number(),
+  hasBookAnalysis: z.boolean(),
+  recentJobs: z.array(JobSummarySchema),
+});
+export type AnalysisDashboardDto = z.infer<typeof AnalysisDashboardDtoSchema>;
+
+export const JobStepDtoSchema = z.object({
+  id: z.string(),
+  jobId: z.string(),
+  stepNo: z.number(),
+  stepType: z.string(),
+  targetRef: z.string().nullable(),
+  status: z.string(),
+  attempt: z.number(),
+  lastError: z.string().nullable(),
+  updatedAt: z.string(),
+});
+export type JobStepDto = z.infer<typeof JobStepDtoSchema>;
+
+export const CharacterDtoSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  aliases: z.array(z.string()),
+  gender: z.string().nullable(),
+  age: z.string().nullable(),
+  identity: z.string().nullable(),
+  description: z.string(),
+  personality: z.string(),
+  background: z.string(),
+  abilities: z.string(),
+  factionId: z.string().nullable(),
+  motivation: z.string(),
+  goal: z.string(),
+  growthArc: z.string(),
+  appearance: z.string(),
+  currentStatus: z.string(),
+  firstChapterId: z.string().nullable(),
+  lastChapterId: z.string().nullable(),
+  approvalStatus: ApprovalStatusSchema,
+  updatedAt: z.string(),
+});
+export type CharacterDto = z.infer<typeof CharacterDtoSchema>;
+
+export const RelationshipDtoSchema = z.object({
+  id: z.string(),
+  sourceCharacterId: z.string(),
+  sourceCharacterName: z.string(),
+  targetCharacterId: z.string(),
+  targetCharacterName: z.string(),
+  relationshipType: z.string(),
+  description: z.string(),
+  validFromChapter: z.number().nullable(),
+  validToChapter: z.number().nullable(),
+  approvalStatus: ApprovalStatusSchema,
+  updatedAt: z.string(),
+});
+export type RelationshipDto = z.infer<typeof RelationshipDtoSchema>;
+
+export const WorldRuleDtoSchema = z.object({
+  id: z.string(),
+  category: z.string(),
+  title: z.string(),
+  description: z.string(),
+  scope: z.string(),
+  limitations: z.string(),
+  sourceChapterId: z.string().nullable(),
+  approvalStatus: ApprovalStatusSchema,
+  updatedAt: z.string(),
+});
+export type WorldRuleDto = z.infer<typeof WorldRuleDtoSchema>;
+
+export const FactionDtoSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  sourceChapterId: z.string().nullable(),
+  approvalStatus: ApprovalStatusSchema,
+  updatedAt: z.string(),
+});
+export type FactionDto = z.infer<typeof FactionDtoSchema>;
+
+export const TimelineEventDtoSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  description: z.string(),
+  storyTime: z.string().nullable(),
+  narrativeOrder: z.number(),
+  sourceChapterId: z.string().nullable(),
+  isTimeUncertain: z.boolean(),
+  confidence: z.number(),
+  approvalStatus: ApprovalStatusSchema,
+  updatedAt: z.string(),
+});
+export type TimelineEventDto = z.infer<typeof TimelineEventDtoSchema>;
+
+export const ForeshadowingDtoSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  description: z.string(),
+  firstChapterId: z.string().nullable(),
+  expectedPayoffChapterId: z.string().nullable(),
+  payoffChapterId: z.string().nullable(),
+  status: z.string(),
+  approvalStatus: ApprovalStatusSchema,
+  updatedAt: z.string(),
+});
+export type ForeshadowingDto = z.infer<typeof ForeshadowingDtoSchema>;
+
+export const AiRunRawOutputDtoSchema = z.object({
+  runId: z.string(),
+  taskType: z.string(),
+  modelId: z.string(),
+  status: z.string(),
+  inputTokens: z.number(),
+  outputTokens: z.number(),
+  durationMs: z.number(),
+  rawOutput: z.string(),
+  createdAt: z.string(),
+});
+export type AiRunRawOutputDto = z.infer<typeof AiRunRawOutputDtoSchema>;

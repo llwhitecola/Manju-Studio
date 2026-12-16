@@ -12,8 +12,8 @@
 | **Stage 1** | V0.1 | 基础框架与桌面壳 | Tauri 2 + React + Tailwind + shadcn/ui + Zustand、双 SQLite 库与迁移、项目管理、目录初始化、自动保存基础、脱敏日志、5 个基础页面 | ✅ 已完成 |
 | **Stage 2** | V0.2 | 小说导入与章节解析 | TXT（encoding_rs/chardetng）、EPUB、DOCX 安全解析；章节识别与置信度；手动拆合改序；FTS5 trigram + LIKE 检索；后台取消导入 | ✅ 已完成 |
 | **Stage 3** | V0.3 | AI Provider 与模型管理 | `AiProvider` trait、Ollama / LM Studio / OpenAI Compatible、Windows DPAPI 密钥存储、任务路由、纯本地/混合/云优先隐私控制 | ✅ 已完成 |
-| **Stage 4** | V0.4 | 小说分析与小说圣经 | 四层分层分析、Tokio+SQLx 持久化调度（断点续跑/暂停/取消/重试）、证据核验、小说圣经工作区（人物/关系图/世界观/势力/时间线/伏笔） | ⏳ 下一阶段 |
-| **Stage 5** | V0.5 | 影视化改编与分集大纲 | 改编总纲、保留/删改依据追溯、季度规划、分集大纲、改编模式配置、版本对比与人工审核确认 | ⬜ 未开始 |
+| **Stage 4** | V0.4 | 小说分析与小说圣经 | 四层分层分析、Tokio+SQLx 持久化调度（断点续跑/暂停/取消/重试）、证据核验、小说圣经工作区（人物/关系图/世界观/势力/时间线/伏笔） | ✅ 已完成 |
+| **Stage 5** | V0.5 | 影视化改编与分集大纲 | 改编总纲、保留/删改依据追溯、季度规划、分集大纲、改编模式配置、版本对比与人工审核确认 | ⏳ 下一阶段 |
 | **Stage 6** | V0.6 | 分集剧本生成与编辑器 | Context Builder（防剧透）、60～180s 漫剧剧本生成、精细时长估算、拖拽排序/局部重生成/版本对比/撤销恢复、前集修改联动待校验 | ⬜ 未开始 |
 | **Stage 7** | V0.7 | 质量审核与导出备份 | 12 维 AI 质量审核（Critical/High/Medium/Low）、TXT / Markdown / DOCX / JSON 导出、WAL 一致性备份与恢复 | ⬜ 未开始 |
 | **Stage 8** | V1.0 | Windows 发布与稳定性 | NSIS 安装包（WebView2 离线/在线策略）、软件图标、首次启动与模型向导、升级迁移、本地隔离与 50 万字压力验收 | ⬜ 未开始 |
@@ -41,6 +41,7 @@
 
 ## 阶段变更日志
 
+- **2026-12-16（Stage 4 / V0.4）**：新增项目库迁移 `0002_book_analysis.sql`；完成持久化任务调度器（`jobs`/`job_steps`、幂等键、并发信号量、暂停/继续/取消/失败重跑与过期租约恢复）、四层分层小说分析（含超长章自然段切块、JSON Schema 失败修复重试、`evidence_links` 原文逐字核验与已确认圣经防覆盖）、小说圣经工作区（人物、SVG 人物关系图、世界观/势力、时间线、伏笔与原著段落一键跳转）及任务中心；通过 30 万字全流程集成测试与全量质量门槛检查。
 - **2026-12-15（Stage 3 / V0.3）**：完成 `AiProvider` 统一接口、Ollama（NDJSON 流式）与 LM Studio / OpenAI Compatible（SSE 流式）适配器、Windows DPAPI 密钥加密存储（严禁明文落盘与前端读取）、纯本地 loopback 与禁用 3xx 重定向隔离守卫、JSON Schema 输出校验、10 类任务模型路由及模型管理页面；全量 Rust（含 Windows DPAPI 实机加密测试与本地 Mock Server 流式测试）与前端质量检查全部通过。
 - **2026-12-15（Stage 2 / V0.2）**：完成纯 Rust TXT/DOCX/EPUB 文档安全解析、ZIP 路径穿越与 DRM 拦截、多信号章节与卷名置信度检测、可取消两阶段后台导入、章节手动编辑（新建/改名/忽略/拆分/合并/重排）、分页阅读器与 FTS5 `trigram` + 短词 `LIKE` 检索；通过 10 万字 TXT / 30 万字 DOCX / 50 万字 EPUB 自动化测试与全量 Rust/前端质量门槛检查。
 - **2026-12-15（Stage 1 / V0.1）**：安装 Windows 本地工具链（`D:\DevTools\` 下 Rust 1.100.1 MSVC、Node.js v22.24.0 LTS、VS Build Tools + Windows SDK 10.0.26100.0）；完成 `crates/manju-core`（双 SQLite WAL/外键/FTS5 trigram 自检与全套 SQLx 迁移、项目管理与 8 子目录自动初始化）、`src-tauri`（Tauri 2 最小权限 capabilities、CSP、类型化 commands、滚动日志）与 React/Tailwind/shadcn/ui/Zustand 5 页面深色工作台；全部 Rust 测试、Clippy、前端类型检查/Vitest/构建与 `npm run tauri dev` Windows 实机启动验收均通过。

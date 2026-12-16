@@ -18,8 +18,16 @@ export type NavPage =
   | "project-settings"
   | "import"
   | "reader"
+  | "analysis"
+  | "bible"
   | "models"
   | "tasks";
+
+export interface ReaderJumpTarget {
+  chapterId: string;
+  segmentId: string;
+  segmentIndex: number;
+}
 
 interface AppStore {
   activePage: NavPage;
@@ -33,8 +41,11 @@ interface AppStore {
   loading: boolean;
   savingState: "idle" | "saving" | "saved" | "error";
   errorMessage: string | null;
+  readerJumpTarget: ReaderJumpTarget | null;
 
   setActivePage: (page: NavPage) => void;
+  jumpToReaderEvidence: (target: ReaderJumpTarget) => void;
+  clearReaderJumpTarget: () => void;
   setSearchQuery: (q: string) => void;
   setStatusFilter: (status: "all" | ProjectStatus) => void;
   clearError: () => void;
@@ -71,8 +82,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
   loading: false,
   savingState: "idle",
   errorMessage: null,
+  readerJumpTarget: null,
 
   setActivePage: (page) => set({ activePage: page }),
+  jumpToReaderEvidence: (target) => set({ readerJumpTarget: target, activePage: "reader" }),
+  clearReaderJumpTarget: () => set({ readerJumpTarget: null }),
   setSearchQuery: (q) => set({ searchQuery: q }),
   setStatusFilter: (status) => set({ statusFilter: status }),
   clearError: () => set({ errorMessage: null }),
