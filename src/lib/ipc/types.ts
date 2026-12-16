@@ -546,3 +546,84 @@ export const AiRunRawOutputDtoSchema = z.object({
   createdAt: z.string(),
 });
 export type AiRunRawOutputDto = z.infer<typeof AiRunRawOutputDtoSchema>;
+
+export const AdaptationChangeDtoSchema = z.object({
+  id: z.string(),
+  adaptationPlanId: z.string(),
+  changeType: z.string(),
+  description: z.string(),
+  rationale: z.string(),
+  sourceChapterIds: z.array(z.string()),
+  approvalStatus: ApprovalStatusSchema,
+  updatedAt: z.string(),
+});
+export type AdaptationChangeDto = z.infer<typeof AdaptationChangeDtoSchema>;
+
+export const AdaptationPlanDtoSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  title: z.string(),
+  adaptationMode: z.string(),
+  summary: z.string(),
+  theme: z.string(),
+  mainConflict: z.string(),
+  protagonistGoal: z.string(),
+  mainAntagonist: z.string(),
+  mainStoryline: z.string(),
+  subplotPlan: z.string(),
+  turningPoints: z.unknown(),
+  climaxDesign: z.string(),
+  endingPlan: z.string(),
+  revision: z.number(),
+  approvalStatus: ApprovalStatusSchema,
+  changes: z.array(AdaptationChangeDtoSchema),
+  updatedAt: z.string(),
+});
+export type AdaptationPlanDto = z.infer<typeof AdaptationPlanDtoSchema>;
+
+export const SeasonDtoSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  adaptationPlanId: z.string(),
+  seasonNumber: z.number(),
+  title: z.string(),
+  synopsis: z.string(),
+  coreConflict: z.string(),
+  episodeCount: z.number(),
+  climax: z.string(),
+  endingHook: z.string(),
+  bridgeToNext: z.string(),
+  approvalStatus: ApprovalStatusSchema,
+  updatedAt: z.string(),
+});
+export type SeasonDto = z.infer<typeof SeasonDtoSchema>;
+
+export const EpisodeBeatDtoSchema = z.object({
+  id: z.string(),
+  episodeId: z.string(),
+  beatNumber: z.number(),
+  beatType: z.string(),
+  description: z.string(),
+  sourceChapterId: z.string().nullable(),
+});
+
+export const EpisodeOutlineDtoSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  seasonId: z.string(),
+  episodeNumber: z.number(),
+  title: z.string(),
+  synopsis: z.string(),
+  coreConflict: z.string(),
+  climax: z.string(),
+  endingHook: z.string(),
+  nextEpisodeImpact: z.string(),
+  estimatedDuration: z.number(),
+  currentScriptVersionId: z.string().nullable(),
+  approvedScriptVersionId: z.string().nullable(),
+  needsRevalidation: z.boolean(),
+  status: z.string(),
+  beats: z.array(EpisodeBeatDtoSchema),
+  updatedAt: z.string(),
+});
+export type EpisodeOutlineDto = z.infer<typeof EpisodeOutlineDtoSchema>;

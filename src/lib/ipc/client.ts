@@ -2,6 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { z } from "zod";
 import {
+  AdaptationPlanDtoSchema,
   AiRunRawOutputDtoSchema,
   AnalysisDashboardDtoSchema,
   AppBootstrapInfoSchema,
@@ -12,6 +13,7 @@ import {
   ChapterSummaryDtoSchema,
   CharacterDtoSchema,
   CreateProjectInputSchema,
+  EpisodeOutlineDtoSchema,
   EvidenceItemDtoSchema,
   FactionDtoSchema,
   ForeshadowingDtoSchema,
@@ -27,11 +29,13 @@ import {
   ProviderHealthSchema,
   RelationshipDtoSchema,
   SearchHitDtoSchema,
+  SeasonDtoSchema,
   SourceDocumentSummarySchema,
   TaskRouteDtoSchema,
   TimelineEventDtoSchema,
   UpdateProjectInputSchema,
   WorldRuleDtoSchema,
+  type AdaptationPlanDto,
   type AiRunRawOutputDto,
   type AiTaskType,
   type AnalysisDashboardDto,
@@ -44,6 +48,7 @@ import {
   type ChapterSummaryDto,
   type CharacterDto,
   type CreateProjectInput,
+  type EpisodeOutlineDto,
   type EvidenceItemDto,
   type FactionDto,
   type ForeshadowingDto,
@@ -62,6 +67,7 @@ import {
   type ProviderType,
   type RelationshipDto,
   type SearchHitDto,
+  type SeasonDto,
   type SourceDocumentSummary,
   type TaskRouteDto,
   type TimelineEventDto,
@@ -521,6 +527,94 @@ export const ipc = {
     listen<string>("job:status_changed", (event) => {
       handler(event.payload);
     }),
+
+  adaptationPlanGenerate: (input: {
+    projectId: string;
+    adaptationMode: string;
+    targetEpisodeCount: number;
+    targetEpisodeDuration: number;
+    pacing?: string | null;
+    subplotRatio?: string | null;
+    userInstructions?: string | null;
+  }): Promise<AdaptationPlanDto> =>
+    callCommand("adaptation_plan_generate", { input }, AdaptationPlanDtoSchema),
+
+  adaptationPlanList: (projectId: string): Promise<AdaptationPlanDto[]> =>
+    callCommand("adaptation_plan_list", { projectId }, z.array(AdaptationPlanDtoSchema)),
+
+  adaptationPlanUpdate: (input: {
+    projectId: string;
+    id: string;
+    title: string;
+    summary: string;
+    theme: string;
+    mainConflict: string;
+    protagonistGoal: string;
+    mainAntagonist: string;
+    mainStoryline: string;
+    subplotPlan: string;
+    climaxDesign: string;
+    endingPlan: string;
+    approvalStatus?: ApprovalStatus;
+  }): Promise<AdaptationPlanDto> =>
+    callCommand("adaptation_plan_update", { input }, AdaptationPlanDtoSchema),
+
+  seasonList: (projectId: string, planId?: string | null): Promise<SeasonDto[]> =>
+    callCommand("season_list", { projectId, planId: planId ?? null }, z.array(SeasonDtoSchema)),
+
+  seasonUpsert: (input: {
+    projectId: string;
+    adaptationPlanId: string;
+    id?: string | null;
+    seasonNumber: number;
+    title: string;
+    synopsis?: string;
+    coreConflict?: string;
+    episodeCount: number;
+    climax?: string;
+    endingHook?: string;
+    bridgeToNext?: string;
+    approvalStatus?: ApprovalStatus;
+  }): Promise<SeasonDto> => callCommand("season_upsert", { input }, SeasonDtoSchema),
+
+  episodeOutlinesGenerate: (input: {
+    projectId: string;
+    seasonId: string;
+    episodeCount: number;
+    targetEpisodeDuration: number;
+    userInstructions?: string | null;
+  }): Promise<EpisodeOutlineDto[]> =>
+    callCommand("episode_outlines_generate", { input }, z.array(EpisodeOutlineDtoSchema)),
+
+  episodeList: (projectId: string, seasonId: string): Promise<EpisodeOutlineDto[]> =>
+    callCommand("episode_list", { projectId, seasonId }, z.array(EpisodeOutlineDtoSchema)),
+
+  episodeUpsert: (input: {
+    projectId: string;
+    seasonId: string;
+    id?: string | null;
+    episodeNumber: number;
+    title: string;
+    synopsis?: string;
+    coreConflict?: string;
+    climax?: string;
+    endingHook?: string;
+    nextEpisodeImpact?: string;
+    estimatedDuration: number;
+    status?: string;
+  }): Promise<EpisodeOutlineDto> =>
+    callCommand("episode_upsert", { input }, EpisodeOutlineDtoSchema),
+
+  episodeReorder: (
+    projectId: string,
+    seasonId: string,
+    orderedEpisodeIds: string[]
+  ): Promise<EpisodeOutlineDto[]> =>
+    callCommand(
+      "episode_reorder",
+      { projectId, seasonId, orderedEpisodeIds },
+      z.array(EpisodeOutlineDtoSchema)
+    ),
 
   onProjectChanged: (handler: (payload: { action: string; projectId: string }) => void): Promise<UnlistenFn> =>
     listen<{ action: string; projectId: string }>("project:changed", (event) => {

@@ -84,7 +84,7 @@ npm run build
 - [x] **Stage 2（V0.2）**：TXT（`encoding_rs` + `chardetng` + 手动覆盖）、DOCX（OOXML）、EPUB（Spine/TOC/DRM 拒绝/ZIP 安全上限）解析、带置信度的章节与卷名识别、两阶段预览确认与可取消后台入库、章节新建/重命名/忽略/拆分/合并/重排、分页阅读器及 FTS5 `trigram` + 短词 `LIKE` 全文检索已完成，并通过 10 万字 TXT / 30 万字 DOCX / 50 万字 EPUB 自动化压测。
 - [x] **Stage 3（V0.3）**：AI Provider 体系（`AiProvider` trait、Ollama 原生 NDJSON 流式、LM Studio / OpenAI Compatible SSE 流式）、Windows DPAPI 密钥加密存储、URL/重定向隐私隔离守卫、JSON Schema 校验、10 类任务路由与完整模型管理页面已完成并通过测试。
 - [x] **Stage 4（V0.4）**：四层分层小说分析引擎（逐章切块摘要/实体提取 → 原文证据逐字核验 → 跨章节人物消歧合并 → 全书综合分析）、Tokio + SQLx 持久化任务调度器（幂等键、租约心跳、暂停/继续/取消/失败步重试、崩毁恢复）、小说圣经 5 大工作区（人物、SVG 关系图、世界观/势力、时间线、伏笔、人工审核防覆盖与原著段落一键跳转）及任务中心已完成并通过 30 万字全流程集成测试。
-- [ ] **Stage 5（V0.5）**：影视化改编总纲、季度规划与分集大纲引擎。
+- [x] **Stage 5（V0.5）**：影视化改编规划引擎（基于已确认小说圣经生成改编总纲与原著保留/调整/删并依据 `adaptation_changes`、多版本修订对比防覆盖、单/多季规划 `seasons`、分集大纲与剧情节点 `episodes`/`episode_beats`、人工编辑/调序/确认页面）已完成并通过测试。
 - [ ] **Stage 6（V0.6）**：Context Builder、漫剧分集剧本生成、时长估算与多版本编辑器。
 - [ ] **Stage 7（V0.7）**：AI 质量审核与 TXT / Markdown / DOCX / JSON 导出及备份恢复。
 - [ ] **Stage 8（V1.0）**：Windows NSIS 安装包、首次启动向导与稳定性全量验收。

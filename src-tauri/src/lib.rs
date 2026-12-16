@@ -8,8 +8,8 @@ use tracing::info;
 
 use crate::app_state::AppState;
 use crate::commands::{
-    analysis as analysis_cmds, app as app_cmds, bible as bible_cmds, import as import_cmds,
-    model as model_cmds, project as project_cmds,
+    adaptation as adaptation_cmds, analysis as analysis_cmds, app as app_cmds, bible as bible_cmds,
+    import as import_cmds, model as model_cmds, project as project_cmds,
 };
 use crate::platform::{logging, paths};
 
@@ -89,6 +89,15 @@ pub fn run() {
             bible_cmds::bible_foreshadowing_upsert,
             bible_cmds::bible_entity_set_approval,
             bible_cmds::bible_evidence_list,
+            adaptation_cmds::adaptation_plan_generate,
+            adaptation_cmds::adaptation_plan_list,
+            adaptation_cmds::adaptation_plan_update,
+            adaptation_cmds::season_list,
+            adaptation_cmds::season_upsert,
+            adaptation_cmds::episode_outlines_generate,
+            adaptation_cmds::episode_list,
+            adaptation_cmds::episode_upsert,
+            adaptation_cmds::episode_reorder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Manju Studio");

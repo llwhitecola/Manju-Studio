@@ -6,6 +6,7 @@ import {
   BookOpen,
   BookText,
   BrainCircuit,
+  Clapperboard,
   Cpu,
   FileUp,
   FolderKanban,
@@ -16,6 +17,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { AdaptationPlanPage } from "@/features/adaptation/AdaptationPlanPage";
 import { AnalysisDashboardPage } from "@/features/analysis/AnalysisDashboardPage";
 import { StoryBiblePage } from "@/features/bible/StoryBiblePage";
 import { DashboardPage } from "@/features/dashboard/DashboardPage";
@@ -38,6 +40,7 @@ const NAV_ITEMS: Array<{ id: NavPage; label: string; icon: typeof LayoutDashboar
   { id: "reader", label: "章节阅读器", icon: BookText },
   { id: "analysis", label: "小说分析", icon: BrainCircuit },
   { id: "bible", label: "小说圣经", icon: BookMarked },
+  { id: "adaptation", label: "改编规划", icon: Clapperboard },
   { id: "models", label: "模型管理", icon: Cpu },
   { id: "tasks", label: "AI 任务中心", icon: Activity },
 ];
@@ -178,6 +181,7 @@ export function App() {
               {activePage === "reader" && <NovelReaderPage />}
               {activePage === "analysis" && <AnalysisDashboardPage />}
               {activePage === "bible" && <StoryBiblePage />}
+              {activePage === "adaptation" && <AdaptationPlanPage />}
               {activePage === "models" && <ModelSettingsPage />}
               {activePage === "tasks" && <TaskCenterPage />}
             </div>

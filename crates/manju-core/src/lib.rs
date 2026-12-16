@@ -1,3 +1,4 @@
+pub mod adaptation;
 pub mod analysis;
 pub mod bible;
 pub mod domain;
@@ -9,6 +10,7 @@ pub mod retrieval;
 pub mod security;
 pub mod service;
 
+pub use adaptation::types::*;
 pub use analysis::JobControlRegistry;
 pub use analysis::types::*;
 pub use domain::*;

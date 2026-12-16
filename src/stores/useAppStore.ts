@@ -20,6 +20,7 @@ export type NavPage =
   | "reader"
   | "analysis"
   | "bible"
+  | "adaptation"
   | "models"
   | "tasks";
 
