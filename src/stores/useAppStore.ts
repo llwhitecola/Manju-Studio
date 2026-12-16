@@ -22,6 +22,8 @@ export type NavPage =
   | "bible"
   | "adaptation"
   | "script-editor"
+  | "review"
+  | "export"
   | "models"
   | "tasks";
 

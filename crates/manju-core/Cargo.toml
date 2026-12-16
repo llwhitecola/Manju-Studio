@@ -9,6 +9,7 @@ authors.workspace = true
 async-trait.workspace = true
 chardetng.workspace = true
 chrono.workspace = true
+docx-rs.workspace = true
 dunce.workspace = true
 encoding_rs.workspace = true
 futures-util.workspace = true

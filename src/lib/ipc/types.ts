@@ -711,3 +711,48 @@ export const ScriptDiffDtoSchema = z.object({
   ),
 });
 export type ScriptDiffDto = z.infer<typeof ScriptDiffDtoSchema>;
+
+export const ReviewIssueDtoSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  episodeId: z.string(),
+  scriptVersionId: z.string().nullable(),
+  sceneId: z.string().nullable(),
+  issueType: z.string(),
+  severity: z.enum(["critical", "high", "medium", "low"]),
+  description: z.string(),
+  suggestion: z.string(),
+  evidenceId: z.string().nullable(),
+  status: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ReviewIssueDto = z.infer<typeof ReviewIssueDtoSchema>;
+
+export const ExportFormatSchema = z.enum(["txt", "markdown", "docx", "json"]);
+export type ExportFormat = z.infer<typeof ExportFormatSchema>;
+
+export const ExportScopeSchema = z.enum([
+  "single_episode",
+  "multi_episode",
+  "full_season",
+  "story_bible",
+]);
+export type ExportScope = z.infer<typeof ExportScopeSchema>;
+
+export const ExportResultDtoSchema = z.object({
+  outputPath: z.string(),
+  format: ExportFormatSchema,
+  scope: ExportScopeSchema,
+  bytesWritten: z.number(),
+  itemCount: z.number(),
+});
+export type ExportResultDto = z.infer<typeof ExportResultDtoSchema>;
+
+export const BackupResultDtoSchema = z.object({
+  backupPath: z.string(),
+  bytesWritten: z.number(),
+  fileCount: z.number(),
+  createdAt: z.string(),
+});
+export type BackupResultDto = z.infer<typeof BackupResultDtoSchema>;

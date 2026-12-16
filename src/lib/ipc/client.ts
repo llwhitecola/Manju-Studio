@@ -7,6 +7,7 @@ import {
   AnalysisDashboardDtoSchema,
   AppBootstrapInfoSchema,
   AppErrorDtoSchema,
+  BackupResultDtoSchema,
   BookAnalysisDtoSchema,
   ChapterAnalysisDetailDtoSchema,
   ChapterSegmentsPageSchema,
@@ -16,6 +17,7 @@ import {
   DurationReportSchema,
   EpisodeOutlineDtoSchema,
   EvidenceItemDtoSchema,
+  ExportResultDtoSchema,
   FactionDtoSchema,
   ForeshadowingDtoSchema,
   ImportPreviewResultSchema,
@@ -29,6 +31,7 @@ import {
   ProjectSummarySchema,
   ProviderHealthSchema,
   RelationshipDtoSchema,
+  ReviewIssueDtoSchema,
   ScriptDiffDtoSchema,
   ScriptVersionDtoSchema,
   SearchHitDtoSchema,
@@ -45,6 +48,7 @@ import {
   type AppBootstrapInfo,
   type AppErrorDto,
   type ApprovalStatus,
+  type BackupResultDto,
   type BookAnalysisDto,
   type ChapterAnalysisDetailDto,
   type ChapterSegmentsPage,
@@ -54,6 +58,9 @@ import {
   type DurationReport,
   type EpisodeOutlineDto,
   type EvidenceItemDto,
+  type ExportFormat,
+  type ExportResultDto,
+  type ExportScope,
   type FactionDto,
   type ForeshadowingDto,
   type ImportPreviewResult,
@@ -70,6 +77,7 @@ import {
   type ProviderHealth,
   type ProviderType,
   type RelationshipDto,
+  type ReviewIssueDto,
   type SceneItem,
   type ScriptContentPayload,
   type ScriptDiffDto,
@@ -684,6 +692,59 @@ export const ipc = {
       "script_estimate_duration",
       { scenes, charsPerMinute: charsPerMinute ?? null },
       DurationReportSchema
+    ),
+
+  reviewRunEpisode: (input: {
+    projectId: string;
+    episodeId: string;
+    scriptVersionId?: string | null;
+  }): Promise<ReviewIssueDto[]> =>
+    callCommand("review_run_episode", { input }, z.array(ReviewIssueDtoSchema)),
+
+  reviewIssuesList: (projectId: string, episodeId?: string | null): Promise<ReviewIssueDto[]> =>
+    callCommand(
+      "review_issues_list",
+      { projectId, episodeId: episodeId ?? null },
+      z.array(ReviewIssueDtoSchema)
+    ),
+
+  reviewIssueUpdateStatus: async (
+    projectId: string,
+    issueId: string,
+    status: string
+  ): Promise<void> => {
+    try {
+      await invoke("review_issue_update_status", { projectId, issueId, status });
+    } catch (err) {
+      throw normalizeIpcError(err);
+    }
+  },
+
+  exportGenerate: (request: {
+    projectId: string;
+    scope: ExportScope;
+    format: ExportFormat;
+    seasonId?: string | null;
+    episodeIds?: string[] | null;
+    outputPath?: string | null;
+  }): Promise<ExportResultDto> =>
+    callCommand("export_generate", { request }, ExportResultDtoSchema),
+
+  projectBackup: (projectId: string, outputPath?: string | null): Promise<BackupResultDto> =>
+    callCommand(
+      "project_backup",
+      { projectId, outputPath: outputPath ?? null },
+      BackupResultDtoSchema
+    ),
+
+  projectRestore: (
+    backupZipPath: string,
+    overrideName?: string | null
+  ): Promise<ProjectDetail> =>
+    callCommand(
+      "project_restore",
+      { backupZipPath, overrideName: overrideName ?? null },
+      ProjectDetailSchema
     ),
 
   onProjectChanged: (handler: (payload: { action: string; projectId: string }) => void): Promise<UnlistenFn> =>
