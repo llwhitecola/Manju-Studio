@@ -21,7 +21,7 @@ export function SettingsPage({ onOpenWizard }: SettingsPageProps) {
     // Strictly sanitized report: NEVER includes API keys, DPAPI ciphertext, or novel text
     const report = {
       generatedAt: new Date().toISOString(),
-      appVersion: bootstrap?.appVersion ?? "1.0.1",
+      appVersion: bootstrap?.appVersion ?? "1.0.2",
       runtime: "Tauri 2 + Rust Core + WebView2",
       userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "unknown",
       privacyMode: bootstrap?.privacyMode ?? "local_only",

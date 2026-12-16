@@ -1,5 +1,20 @@
 # 更新日志（CHANGELOG）
 
+## V1.0.2（2026-12-16）— 全栈代码审查缺陷清零与性能优化版
+- **AI 管道与本地模型修复（P0）**：
+  - 修复 Ollama 请求未透传 `num_ctx` 导致长章节提示词被默认 4096 窗口静默截断的问题。
+  - 适配思考/推理模型（Qwen3 / DeepSeek-R1 等）：自动剥离 `<think>...</think>` 思考块并支持任意位置代码围栏与括号平衡 JSON 提取；修复重试改为 `assistant` → `user` 交替轮次。
+  - 修复流式输出按原始 TCP 块直接 UTF-8 解码导致中文多字节字符被截断为 `\u{FFFD}` 以及尾部无换行数据丢失的问题。
+  - HTTP 客户端改用 `.read_timeout()` 避免误杀慢速本地流式生成，回环地址自动启用 `.no_proxy()` 防止 Windows 系统代理劫持 `127.0.0.1`。
+- **安全边界、数据库与任务调度加固（P0/P1/P2）**：
+  - 新增 `path_guard.rs` 路径守卫，拦截 UNC/设备路径、符号链接 / NTFS 重解析点（`FILE_ATTRIBUTE_REPARSE_POINT`）及向 `data_root` 内部目录覆写。
+  - 备份恢复改用 `zip_guard::read_zip_entry_bytes` 有界解压、强制校验 `project.db` 与 `PRAGMA integrity_check`、RAII 清理失败残留并自动执行 `recover_stale_jobs`；`ai_runs.raw_output_path` 改为相对路径并做目录白名单校验。
+  - 任务调度增加原子 CAS 抢占锁防重复启动计费、长章节逐块刷新租约心跳、动态刷新模型并发信号量，以及 `RunEvent::Exit` 优雅关闭 SQLite 连接池。
+  - 修复已分析章节拆分/合并外键冲突、跨章节人物消歧循环合并、重导新版小说污染检索/上下文、SQLite 含 `#`/`%` 路径打开、EPUB 百分号中文文件名解码、DPAPI 密钥替换事务原子性、`ContextBuilder` 过滤 `rejected` 实体及剧本全量对比。
+- **前端性能与交互修复（P0/P1）**：
+  - Vite 引入路由 `React.lazy` 懒加载与 Vendor 拆包，主入口 JS 从 `507 kB` 降至 `90.67 kB`（零大包警告）。
+  - 修复小说圣经「跳转原著段落」被异步加载覆盖、React 19 StrictMode `listen()` 卸载泄漏、切项目状态残留、剧本输入高频触发时长估算及多处按钮缺少 `try/catch` 错误提示的问题。
+
 ## V1.0.1（2026-12-16）— 稳定性加固与自动化交付版
 - **CI 与测试基建（P0）**：
   - 新增 Windows Server x64 GitHub Actions 自动化 CI（`.github/workflows/ci.yml`），覆盖 Rust `fmt`/`check`/`clippy`/`test`、前端 `typecheck`/`vitest`/`playwright` 及独立 NSIS 安装包构建任务。
