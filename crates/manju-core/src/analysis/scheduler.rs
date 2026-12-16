@@ -579,9 +579,11 @@ impl ManjuCore {
         let pool = self.get_project_pool_for_id(project_id).await?;
         let mut merged_count = 0_usize;
 
-        // Find characters whose name matches an alias of another (earlier/approved) character
-        let chars: Vec<(String, String, String)> = sqlx::query(
-            "SELECT id, name, approval_status FROM characters WHERE project_id = ? ORDER BY
+        // Find characters whose name matches an alias of another (earlier/approved) character,
+        // while avoiding false merges of distinct homonyms (same name, conflicting non-empty identities).
+        let chars: Vec<(String, String, String, String)> = sqlx::query(
+            "SELECT id, name, COALESCE(identity, '') AS identity, approval_status
+             FROM characters WHERE project_id = ? ORDER BY
              CASE WHEN approval_status IN ('approved','modified') THEN 0 ELSE 1 END, created_at ASC",
         )
         .bind(project_id)
@@ -592,6 +594,7 @@ impl ManjuCore {
             Ok((
                 r.try_get::<String, _>("id")?,
                 r.try_get::<String, _>("name")?,
+                r.try_get::<String, _>("identity")?,
                 r.try_get::<String, _>("approval_status")?,
             ))
         })
@@ -605,9 +608,12 @@ impl ManjuCore {
                 .map(|r| Ok((r.try_get("character_id")?, r.try_get("alias")?)))
                 .collect::<Result<Vec<_>, sqlx::Error>>()?;
 
+        let mut identity_by_id: HashMap<String, String> = HashMap::new();
+        let mut canonical_by_name: HashMap<String, String> = HashMap::new();
         let mut canonical_by_alias: HashMap<String, String> = HashMap::new();
-        for (cid, name, _) in &chars {
-            canonical_by_alias
+        for (cid, name, identity, _) in &chars {
+            identity_by_id.insert(cid.clone(), identity.trim().to_string());
+            canonical_by_name
                 .entry(name.trim().to_string())
                 .or_insert_with(|| cid.clone());
         }
@@ -618,14 +624,30 @@ impl ManjuCore {
         }
 
         let mut tx = pool.begin().await?;
-        for (cid, name, status) in &chars {
+        for (cid, name, identity, status) in &chars {
             // Never auto-merge/delete an approved character
             if ApprovalStatus::parse(status).is_protected() {
                 continue;
             }
-            if let Some(target_id) = canonical_by_alias.get(name.trim())
-                && target_id != cid
-            {
+            let trimmed_name = name.trim();
+            // 1. Prefer alias match (different canonical character explicitly lists this name as alias)
+            // 2. Otherwise same-name match ONLY if identities do not explicitly conflict
+            let target_opt = canonical_by_alias
+                .get(trimmed_name)
+                .filter(|tid| *tid != cid)
+                .or_else(|| {
+                    canonical_by_name.get(trimmed_name).filter(|tid| {
+                        if *tid == cid {
+                            return false;
+                        }
+                        let target_ident =
+                            identity_by_id.get(*tid).map(String::as_str).unwrap_or("");
+                        let cur_ident = identity.trim();
+                        cur_ident.is_empty() || target_ident.is_empty() || cur_ident == target_ident
+                    })
+                });
+
+            if let Some(target_id) = target_opt {
                 // Redirect relationships & evidence to canonical character
                 sqlx::query(
                     "UPDATE character_relationships SET source_character_id = ? WHERE source_character_id = ?",
@@ -1153,7 +1175,8 @@ impl ManjuCore {
                 continue;
             }
             let existing = sqlx::query(
-                "SELECT id, approval_status FROM characters WHERE project_id = ? AND name = ? LIMIT 1",
+                "SELECT id, approval_status, COALESCE(identity, '') AS identity, current_status
+                 FROM characters WHERE project_id = ? AND name = ? LIMIT 1",
             )
             .bind(project_id)
             .bind(&name)
@@ -1163,8 +1186,34 @@ impl ManjuCore {
             let char_id = if let Some(row) = existing {
                 let cid: String = row.try_get("id")?;
                 let st = ApprovalStatus::parse(&row.try_get::<String, _>("approval_status")?);
+                let prev_identity: String = row.try_get("identity")?;
+                let prev_status: String = row.try_get("current_status")?;
+                let new_identity = json_str(ch, "identity");
+                let new_status = json_str(ch, "current_status");
                 if st.is_protected() {
-                    // Approved/modified: DO NOT overwrite confirmed fields! Only update last_chapter_id.
+                    // Approved/modified: DO NOT overwrite confirmed fields!
+                    // Record AI suggestion in entity_revisions if identity/status differs.
+                    if (!new_identity.is_empty() && new_identity != prev_identity)
+                        || (!new_status.is_empty() && new_status != prev_status)
+                    {
+                        record_entity_revision(
+                            &mut tx,
+                            project_id,
+                            "character",
+                            &cid,
+                            "conflict",
+                            &format!(
+                                "第 {chapter_number} 章 AI 重新分析冲突建议（未覆盖已确认设定）"
+                            ),
+                            &json!({
+                                "suggestedIdentity": new_identity,
+                                "suggestedStatus": new_status,
+                                "chapterId": chapter_id,
+                            }),
+                            &now,
+                        )
+                        .await?;
+                    }
                     sqlx::query(
                         "UPDATE characters SET last_chapter_id = ?, updated_at = ? WHERE id = ?",
                     )
@@ -1174,6 +1223,32 @@ impl ManjuCore {
                     .execute(&mut *tx)
                     .await?;
                 } else {
+                    // Preserve history snapshot before mutating identity or status
+                    if (!new_identity.is_empty()
+                        && !prev_identity.is_empty()
+                        && new_identity != prev_identity)
+                        || (!new_status.is_empty()
+                            && !prev_status.is_empty()
+                            && new_status != prev_status)
+                    {
+                        record_entity_revision(
+                            &mut tx,
+                            project_id,
+                            "character",
+                            &cid,
+                            "pending",
+                            &format!("第 {chapter_number} 章人物身份/状态演进前快照"),
+                            &json!({
+                                "identity": prev_identity,
+                                "currentStatus": prev_status,
+                                "nextIdentity": new_identity,
+                                "nextStatus": new_status,
+                                "chapterId": chapter_id,
+                            }),
+                            &now,
+                        )
+                        .await?;
+                    }
                     sqlx::query(
                         "UPDATE characters
                          SET identity = COALESCE(NULLIF(?, ''), identity),
@@ -1185,12 +1260,12 @@ impl ManjuCore {
                              last_chapter_id = ?, updated_at = ?
                          WHERE id = ?",
                     )
-                    .bind(json_str(ch, "identity"))
+                    .bind(&new_identity)
                     .bind(json_str(ch, "personality"))
                     .bind(json_str(ch, "appearance"))
                     .bind(json_str(ch, "motivation"))
                     .bind(json_str(ch, "goal"))
-                    .bind(json_str(ch, "current_status"))
+                    .bind(&new_status)
                     .bind(chapter_id)
                     .bind(&now)
                     .bind(&cid)
@@ -1626,6 +1701,21 @@ async fn insert_verified_evidence(
         None => (fallback_seg_id, 0_i64),
     };
 
+    // Deduplicate identical evidence links on rerun without losing existing records
+    let already_exists: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM evidence_links
+         WHERE target_type = ? AND target_id = ? AND segment_id = ? AND quote = ?",
+    )
+    .bind(target_type)
+    .bind(target_id)
+    .bind(seg_id)
+    .bind(trimmed)
+    .fetch_one(&mut **tx)
+    .await?;
+    if already_exists > 0 {
+        return Ok(());
+    }
+
     sqlx::query(
         "INSERT INTO evidence_links (
             id, project_id, source_type, source_id, target_type, target_id,
@@ -1734,4 +1824,44 @@ fn sha256_hex(input: &str) -> String {
 
 fn now_utc_iso() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_entity_revision(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    project_id: &str,
+    entity_type: &str,
+    entity_id: &str,
+    approval_status: &str,
+    note: &str,
+    snapshot: &Value,
+    now: &str,
+) -> ManjuResult<()> {
+    let next_rev: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(revision_no), 0) + 1 FROM entity_revisions
+         WHERE entity_type = ? AND entity_id = ?",
+    )
+    .bind(entity_type)
+    .bind(entity_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO entity_revisions (
+            id, project_id, entity_type, entity_id, revision_no, snapshot_json,
+            approval_status, revision_note, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(project_id)
+    .bind(entity_type)
+    .bind(entity_id)
+    .bind(next_rev)
+    .bind(snapshot.to_string())
+    .bind(approval_status)
+    .bind(note)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
