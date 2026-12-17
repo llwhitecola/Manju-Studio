@@ -28,6 +28,7 @@ use crate::service::ManjuCore;
 #[derive(Default)]
 pub struct JobControlRegistry {
     model_semaphores: RwLock<HashMap<String, (usize, Arc<Semaphore>)>>,
+    active_tokens: RwLock<HashMap<String, CancellationToken>>,
 }
 
 impl JobControlRegistry {
@@ -46,6 +47,31 @@ impl JobControlRegistry {
         let sem = Arc::new(Semaphore::new(permits));
         map.insert(profile_id.to_string(), (permits, sem.clone()));
         sem
+    }
+
+    pub async fn register_job(&self, job_id: &str) -> CancellationToken {
+        let token = CancellationToken::new();
+        self.active_tokens
+            .write()
+            .await
+            .insert(job_id.to_string(), token.clone());
+        token
+    }
+
+    pub async fn unregister_job(&self, job_id: &str) {
+        self.active_tokens.write().await.remove(job_id);
+    }
+
+    pub async fn cancel_active_job(&self, job_id: &str) -> bool {
+        if let Some(token) = self.active_tokens.read().await.get(job_id) {
+            token.cancel();
+            return true;
+        }
+        false
+    }
+
+    pub async fn has_active_job(&self, job_id: &str) -> bool {
+        self.active_tokens.read().await.contains_key(job_id)
     }
 }
 
@@ -687,6 +713,7 @@ impl ManjuCore {
     {
         let pool = &execution.pool;
         let job_id = &execution.job_id;
+        let cancel_token = self.job_controls().register_job(job_id).await;
         let heartbeat = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
@@ -707,9 +734,10 @@ impl ManjuCore {
         };
         let result = tokio::select! {
             biased;
-            result = self.execute_analysis_steps(&execution, &on_progress) => result,
+            result = self.execute_analysis_steps(&execution, &cancel_token, &on_progress) => result,
             result = heartbeat => result,
         };
+        self.job_controls().unregister_job(job_id).await;
         if let Err(err) = result {
             self.record_analysis_execution_error(&execution, &err)
                 .await?;
@@ -762,6 +790,7 @@ impl ManjuCore {
     async fn execute_analysis_steps<F>(
         &self,
         run: &AnalysisExecution,
+        cancel_token: &CancellationToken,
         on_progress: &F,
     ) -> ManjuResult<()>
     where
@@ -868,7 +897,7 @@ impl ManjuCore {
             on_progress(&run.job_id);
 
             let result = self
-                .analyze_single_chapter(run, step, chapter, segments, on_progress)
+                .analyze_single_chapter(run, step, chapter, segments, cancel_token, on_progress)
                 .await;
             match result {
                 Ok(ChapterRunOutcome::Completed) => completed += 1,
@@ -945,23 +974,154 @@ impl ManjuCore {
 
     pub async fn pause_job(&self, project_id: &str, job_id: &str) -> ManjuResult<JobSummary> {
         let pool = self.get_project_pool_for_id(project_id).await?;
+        let now = now_utc_iso();
+        let row: Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT status, control_request FROM jobs WHERE id = ?")
+                .bind(job_id)
+                .fetch_optional(&pool)
+                .await?;
+        if let Some((status, control_request)) = row
+            && status == "running"
+        {
+            if !self.job_controls().has_active_job(job_id).await {
+                // Zombie 'running' job with no active worker in this process (e.g. after crash)
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+                let inflight: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM job_steps WHERE job_id = ? AND status = 'running'",
+                )
+                .bind(job_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if inflight > 0 {
+                    let reason = "原执行进程已不在，在途请求结果未知（请手动确认重跑或跳过）";
+                    sqlx::query(
+                        "UPDATE job_steps SET status = 'unknown_outcome', last_error = ?, updated_at = ?
+                         WHERE job_id = ? AND status = 'running'",
+                    )
+                    .bind(reason)
+                    .bind(&now)
+                    .bind(job_id)
+                    .execute(&mut *tx)
+                    .await?;
+                    sqlx::query(
+                        "UPDATE jobs SET status = 'unknown_outcome', lease_until = NULL, control_request = NULL,
+                            current_step = '存在结果未知的 AI 请求，待人工确认重试或跳过', last_error = ?, updated_at = ?
+                         WHERE id = ?",
+                    )
+                    .bind(reason)
+                    .bind(&now)
+                    .bind(job_id)
+                    .execute(&mut *tx)
+                    .await?;
+                } else {
+                    sqlx::query(
+                        "UPDATE jobs SET status = 'paused', lease_until = NULL, control_request = NULL,
+                            current_step = '已暂停', updated_at = ? WHERE id = ?",
+                    )
+                    .bind(&now)
+                    .bind(job_id)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                tx.commit().await?;
+                return self.get_job_summary(project_id, job_id).await;
+            }
+            if control_request.as_deref() == Some("pause") {
+                // Second pause click while waiting: force-abort the hung in-flight request
+                sqlx::query(
+                    "UPDATE jobs SET current_step = '正在强制中止当前请求并暂停', updated_at = ?
+                     WHERE id = ? AND status = 'running'",
+                )
+                .bind(&now)
+                .bind(job_id)
+                .execute(&pool)
+                .await?;
+                self.job_controls().cancel_active_job(job_id).await;
+                return self.get_job_summary(project_id, job_id).await;
+            }
+        }
+
         sqlx::query(
             "UPDATE jobs SET status = CASE status WHEN 'pending' THEN 'paused' ELSE status END,
                 control_request = CASE status WHEN 'running' THEN 'pause' END,
                 current_step = CASE status WHEN 'running' THEN '等待当前章节结束后暂停' ELSE '已暂停' END,
                 updated_at = ? WHERE id = ? AND status IN ('pending', 'running') AND control_request IS NULL",
-        ).bind(now_utc_iso()).bind(job_id).execute(&pool).await?;
+        )
+        .bind(&now)
+        .bind(job_id)
+        .execute(&pool)
+        .await?;
         self.get_job_summary(project_id, job_id).await
     }
 
     pub async fn cancel_job(&self, project_id: &str, job_id: &str) -> ManjuResult<JobSummary> {
         let pool = self.get_project_pool_for_id(project_id).await?;
+        let now = now_utc_iso();
+        let status_opt: Option<String> = sqlx::query_scalar("SELECT status FROM jobs WHERE id = ?")
+            .bind(job_id)
+            .fetch_optional(&pool)
+            .await?;
+
+        if status_opt.as_deref() == Some("running") {
+            let has_worker = self.job_controls().has_active_job(job_id).await;
+            if has_worker {
+                sqlx::query(
+                    "UPDATE jobs SET control_request = 'cancel',
+                        current_step = '正在中止当前请求并取消任务', updated_at = ?
+                     WHERE id = ? AND status = 'running'",
+                )
+                .bind(&now)
+                .bind(job_id)
+                .execute(&pool)
+                .await?;
+                // Immediately abort the in-flight HTTP request so cancel never hangs
+                self.job_controls().cancel_active_job(job_id).await;
+            } else {
+                // Zombie 'running' job with no active worker: finalize immediately
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+                sqlx::query(
+                    "UPDATE chapters SET analysis_status = 'pending', updated_at = ?
+                     WHERE analysis_status = 'running' AND id IN (
+                         SELECT substr(target_ref, 1, instr(target_ref, '|') - 1)
+                         FROM job_steps WHERE job_id = ? AND status = 'running'
+                     )",
+                )
+                .bind(&now)
+                .bind(job_id)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "UPDATE job_steps SET status = 'unknown_outcome',
+                        last_error = '任务取消时原执行进程已不在，请求结果未知（请手动确认重跑或跳过）',
+                        updated_at = ?
+                     WHERE job_id = ? AND status = 'running'",
+                )
+                .bind(&now)
+                .bind(job_id)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "UPDATE jobs SET status = 'cancelled', lease_until = NULL, control_request = NULL,
+                        current_step = '已取消', updated_at = ? WHERE id = ?",
+                )
+                .bind(&now)
+                .bind(job_id)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+            }
+            return self.get_job_summary(project_id, job_id).await;
+        }
+
         sqlx::query(
-            "UPDATE jobs SET status = CASE status WHEN 'running' THEN status ELSE 'cancelled' END,
-                control_request = CASE status WHEN 'running' THEN 'cancel' END,
-                current_step = CASE status WHEN 'running' THEN '等待当前章节结束后取消' ELSE '已取消' END,
-                updated_at = ? WHERE id = ? AND status IN ('pending', 'running', 'paused')",
-        ).bind(now_utc_iso()).bind(job_id).execute(&pool).await?;
+            "UPDATE jobs SET status = 'cancelled', control_request = NULL,
+                current_step = '已取消', updated_at = ?
+             WHERE id = ? AND status IN ('pending', 'paused')",
+        )
+        .bind(&now)
+        .bind(job_id)
+        .execute(&pool)
+        .await?;
         self.get_job_summary(project_id, job_id).await
     }
 
@@ -1628,6 +1788,7 @@ impl ManjuCore {
         step: &AnalysisStep,
         chapter: &AnalysisChapter,
         segments: Vec<(String, String)>,
+        cancel_token: &CancellationToken,
         on_progress: &F,
     ) -> ManjuResult<ChapterRunOutcome>
     where
@@ -1733,16 +1894,57 @@ impl ManjuCore {
                 idx,
                 chunks.len(),
             );
-            let resp = invoke_with_json_repair(
+            let resp = match invoke_with_json_repair(
                 provider,
                 &profile.model_name,
                 messages,
                 schema.clone(),
                 profile.temperature as f32,
                 profile.max_output_tokens as u32,
-                CancellationToken::new(),
+                cancel_token.clone(),
             )
-            .await?;
+            .await
+            {
+                Ok(resp) => resp,
+                Err(ManjuError::Cancelled(_)) => {
+                    let now = now_utc_iso();
+                    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+                    verify_execution(&mut tx, job_id, run.attempt).await?;
+                    if profile.is_local {
+                        sqlx::query(
+                            "UPDATE job_steps SET status = 'pending', last_error = NULL, updated_at = ?
+                             WHERE id = ? AND status = 'running'",
+                        )
+                        .bind(&now)
+                        .bind(&step.id)
+                        .execute(&mut *tx)
+                        .await?;
+                    } else {
+                        sqlx::query(
+                            "UPDATE job_steps SET status = 'unknown_outcome',
+                                last_error = '用户已中止在途远程请求，请求结果未知（防重复计费，请手动确认重跑或跳过）',
+                                updated_at = ?
+                             WHERE id = ? AND status = 'running'",
+                        )
+                        .bind(&now)
+                        .bind(&step.id)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                    sqlx::query(
+                        "UPDATE chapters SET analysis_status = 'pending', updated_at = ?
+                         WHERE id = ? AND analysis_status = 'running'",
+                    )
+                    .bind(&now)
+                    .bind(chapter_id)
+                    .execute(&mut *tx)
+                    .await?;
+                    tx.commit().await?;
+                    on_progress(job_id);
+                    return Ok(ChapterRunOutcome::Interrupted);
+                }
+                Err(err) => return Err(err),
+            };
 
             let _ = save_ai_run_record(
                 pool,
@@ -2531,6 +2733,9 @@ async fn invoke_with_json_repair(
 ) -> ManjuResult<AiResponse> {
     let mut attempt = 0_u32;
     loop {
+        if cancel.is_cancelled() {
+            return Err(ManjuError::Cancelled("AI 请求已取消".to_string()));
+        }
         let res = provider
             .generate(
                 AiRequest {
@@ -2558,7 +2763,7 @@ async fn invoke_with_json_repair(
                 messages.push(ChatMessage {
                     role: "user".to_string(),
                     content: format!(
-                        "上一次输出未通过 JSON Schema 校验（{schema_err}）。请仅输出修正后的合法 JSON 对象，不要附加任何说明文字或 <think> 标签。"
+                        "上一次输出未通过 JSON Schema 校验（{schema_err}）。请严格按照系统提示中的字段名与以下 JSON Schema 仅输出修正后的合法 JSON 对象，不要附加任何说明文字、Markdown 代码块或 <think> 标签：\n{schema}"
                     ),
                 });
             }

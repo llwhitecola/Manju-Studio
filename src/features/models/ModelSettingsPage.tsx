@@ -10,6 +10,7 @@ import {
   Plus,
   RefreshCw,
   Shield,
+  Star,
   Trash2,
   X,
 } from "lucide-react";
@@ -97,6 +98,8 @@ export function ModelSettingsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState<FormState>(DEFAULT_FORM);
   const [saving, setSaving] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [settingDefaultId, setSettingDefaultId] = useState<string | null>(null);
 
   const [testingId, setTestingId] = useState<string | null>(null);
   const [healthMap, setHealthMap] = useState<Record<string, ProviderHealth>>({});
@@ -130,6 +133,7 @@ export function ModelSettingsPage() {
     setForm({ ...DEFAULT_FORM, isDefault: profiles.length === 0 });
     setModalOpen(true);
     setLocalError(null);
+    setModalError(null);
   }
 
   function openEditModal(p: ModelProfileDetail) {
@@ -153,12 +157,14 @@ export function ModelSettingsPage() {
     });
     setModalOpen(true);
     setLocalError(null);
+    setModalError(null);
   }
 
   async function handleSaveForm(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
     setLocalError(null);
+    setModalError(null);
     setStatusNotice(null);
     try {
       await ipc.modelProfileUpsert({
@@ -176,16 +182,50 @@ export function ModelSettingsPage() {
         timeoutSecs: Number(form.timeoutSecs),
         maxConcurrency: Number(form.maxConcurrency),
         isDefault: form.isDefault,
-        enabled: form.enabled,
+        enabled: form.isDefault ? true : form.enabled,
       });
       setModalOpen(false);
       setStatusNotice("模型配置已保存（API Key 已由 Windows DPAPI 加密存储）");
       await loadAll();
       await initializeApp();
     } catch (err) {
-      setLocalError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+      const msg = err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err);
+      setModalError(msg);
+      setLocalError(msg);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleSetDefault(p: ModelProfileDetail) {
+    setSettingDefaultId(p.id);
+    setLocalError(null);
+    setStatusNotice(null);
+    try {
+      await ipc.modelProfileUpsert({
+        id: p.id,
+        name: p.name,
+        providerType: p.providerType,
+        baseUrl: p.baseUrl,
+        apiPath: p.apiPath,
+        modelName: p.modelName,
+        apiKey: null,
+        clearApiKey: false,
+        contextLength: p.contextLength,
+        maxOutputTokens: p.maxOutputTokens,
+        temperature: p.temperature,
+        timeoutSecs: p.timeoutSecs,
+        maxConcurrency: p.maxConcurrency,
+        isDefault: true,
+        enabled: true,
+      });
+      setStatusNotice(`已将「${p.name}」设为默认模型`);
+      await loadAll();
+      await initializeApp();
+    } catch (err) {
+      setLocalError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    } finally {
+      setSettingDefaultId(null);
     }
   }
 
@@ -270,6 +310,8 @@ export function ModelSettingsPage() {
     }
   }
 
+  const defaultProfile = profiles.find((p) => p.isDefault && p.enabled) ?? null;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -295,6 +337,21 @@ export function ModelSettingsPage() {
         <div className="flex items-center gap-2 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 text-xs text-emerald-200">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{statusNotice}</span>
+        </div>
+      )}
+
+      {defaultProfile && !defaultProfile.isLocal && currentMode === "local_only" && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+          <span>
+            当前默认模型「{defaultProfile.name}」为云端/远程模型，但全局隐私模式为「仅本地」，调用时会被隐私策略拦截。
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void updatePrivacyMode("hybrid")}
+          >
+            切换为混合模式
+          </Button>
         </div>
       )}
 
@@ -393,6 +450,21 @@ export function ModelSettingsPage() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {!p.isDefault && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={settingDefaultId === p.id}
+                            onClick={() => void handleSetDefault(p)}
+                          >
+                            {settingDefaultId === p.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Star className="h-3.5 w-3.5" />
+                            )}
+                            设为默认
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           variant="secondary"
@@ -508,7 +580,11 @@ export function ModelSettingsPage() {
                     onChange={(e) => void handleRouteChange(r.taskType, e.target.value)}
                     className="h-8 min-w-[240px] rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <option value="">（跟随默认模型）</option>
+                    <option value="">
+                      {defaultProfile
+                        ? `（跟随默认模型：${defaultProfile.name} ${defaultProfile.isLocal ? "[本地]" : "[远程]"}）`
+                        : "（跟随默认模型）"}
+                    </option>
                     {profiles
                       .filter((p) => p.enabled)
                       .map((p) => (
@@ -538,6 +614,11 @@ export function ModelSettingsPage() {
             </div>
 
             <form onSubmit={handleSaveForm} className="space-y-4 p-5 text-xs">
+              {modalError && (
+                <div className="rounded-md border border-destructive/40 bg-destructive/15 px-3 py-2 text-xs text-red-200">
+                  {modalError}
+                </div>
+              )}
               <div className="grid gap-3 md:grid-cols-2">
                 <div className="space-y-1">
                   <label className="font-medium">配置名称 *</label>
@@ -691,7 +772,13 @@ export function ModelSettingsPage() {
                   <input
                     type="checkbox"
                     checked={form.isDefault}
-                    onChange={(e) => setForm({ ...form, isDefault: e.target.checked })}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        isDefault: e.target.checked,
+                        enabled: e.target.checked ? true : form.enabled,
+                      })
+                    }
                     className="accent-primary"
                   />
                   设为默认模型
@@ -700,7 +787,13 @@ export function ModelSettingsPage() {
                   <input
                     type="checkbox"
                     checked={form.enabled}
-                    onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        enabled: e.target.checked,
+                        isDefault: e.target.checked ? form.isDefault : false,
+                      })
+                    }
                     className="accent-primary"
                   />
                   启用该配置

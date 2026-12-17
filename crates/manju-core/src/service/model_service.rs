@@ -94,6 +94,12 @@ impl ManjuCore {
             ));
         }
 
+        if input.is_default && !input.enabled {
+            return Err(ManjuError::Validation(
+                "已停用的模型配置不能设为默认模型，请先启用该配置".to_string(),
+            ));
+        }
+
         let now = now_utc_iso();
         let caps = default_capabilities(input.provider_type, input.context_length as u32);
         let caps_json =
@@ -493,4 +499,110 @@ fn default_capabilities(provider_type: ProviderType, max_context: u32) -> Provid
 
 fn now_utc_iso() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::PrivacyMode;
+
+    #[tokio::test]
+    async fn test_cloud_model_can_be_set_as_default_and_resolved_for_tasks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let core = ManjuCore::initialize(dir.path().to_path_buf())
+            .await
+            .expect("init");
+
+        let local = core
+            .upsert_model_profile(UpsertModelProfileInput {
+                id: None,
+                name: "Local Ollama".to_string(),
+                provider_type: ProviderType::Ollama,
+                base_url: "http://127.0.0.1:11434".to_string(),
+                api_path: None,
+                model_name: "qwen3.5:4b".to_string(),
+                api_key: None,
+                clear_api_key: false,
+                context_length: 16384,
+                max_output_tokens: 4096,
+                temperature: 0.3,
+                timeout_secs: 120,
+                max_concurrency: 2,
+                is_default: true,
+                enabled: true,
+            })
+            .await
+            .expect("create local");
+        assert!(local.is_default);
+
+        // Create cloud profile initially non-default
+        let cloud = core
+            .upsert_model_profile(UpsertModelProfileInput {
+                id: None,
+                name: "DeepSeek Cloud".to_string(),
+                provider_type: ProviderType::OpenaiCompatible,
+                base_url: "https://api.deepseek.com".to_string(),
+                api_path: None,
+                model_name: "deepseek-chat".to_string(),
+                api_key: Some("sk-test-cloud-key".to_string()),
+                clear_api_key: false,
+                context_length: 32768,
+                max_output_tokens: 4096,
+                temperature: 0.3,
+                timeout_secs: 120,
+                max_concurrency: 2,
+                is_default: false,
+                enabled: true,
+            })
+            .await
+            .expect("create cloud");
+        assert!(!cloud.is_default);
+        assert!(!cloud.is_local);
+
+        // Promote cloud profile to default
+        let cloud_default = core
+            .upsert_model_profile(UpsertModelProfileInput {
+                id: Some(cloud.id.clone()),
+                name: cloud.name.clone(),
+                provider_type: cloud.provider_type,
+                base_url: cloud.base_url.clone(),
+                api_path: cloud.api_path.clone(),
+                model_name: cloud.model_name.clone(),
+                api_key: None,
+                clear_api_key: false,
+                context_length: cloud.context_length,
+                max_output_tokens: cloud.max_output_tokens,
+                temperature: cloud.temperature,
+                timeout_secs: cloud.timeout_secs,
+                max_concurrency: cloud.max_concurrency,
+                is_default: true,
+                enabled: true,
+            })
+            .await
+            .expect("promote cloud to default");
+        assert!(cloud_default.is_default);
+        assert!(cloud_default.has_api_key);
+
+        let local_after = core
+            .get_model_profile_detail(&local.id)
+            .await
+            .expect("fetch local");
+        assert!(
+            !local_after.is_default,
+            "previous default local model must be demoted"
+        );
+
+        // Under hybrid mode, default task resolution must pick the cloud default model
+        core.set_privacy_mode(PrivacyMode::Hybrid)
+            .await
+            .expect("set hybrid");
+        let (resolved, _) = core
+            .resolve_provider_for_task(AiTaskType::ChapterSummary)
+            .await
+            .expect("resolve cloud default");
+        assert_eq!(resolved.id, cloud.id);
+        assert!(resolved.is_default);
+
+        core.shutdown().await;
+    }
 }

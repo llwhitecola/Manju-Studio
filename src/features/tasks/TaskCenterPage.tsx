@@ -305,7 +305,9 @@ export function TaskCenterPage() {
                             }
                           >
                             <Pause className="h-3 w-3" />
-                            暂停
+                            {job.currentStep?.includes("等待当前章节结束后暂停")
+                              ? "立即强制暂停"
+                              : "暂停"}
                           </Button>
                         )}
                         {(job.status === "paused" || job.status === "pending") && (

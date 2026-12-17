@@ -613,3 +613,115 @@ async fn test_progress_callbacks_and_chunk_boundary_pause_resume() {
 
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn test_cancel_aborts_inflight_hung_request_immediately() {
+    let call_count = Arc::new(AtomicUsize::new(0));
+    // Never release any permit: simulates a hung/slow Ollama request that never returns
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let base_url = spawn_counting_ollama(call_count.clone(), release).await;
+
+    let temp = TempDir::new().unwrap();
+    let core = Arc::new(
+        ManjuCore::initialize(temp.path().to_path_buf())
+            .await
+            .unwrap(),
+    );
+    core.set_privacy_mode(PrivacyMode::LocalOnly).await.unwrap();
+    core.upsert_model_profile(UpsertModelProfileInput {
+        id: None,
+        name: "Hung Local Ollama".to_string(),
+        provider_type: ProviderType::Ollama,
+        base_url,
+        api_path: Some("/api/chat".to_string()),
+        model_name: "qwen3.5:4b".to_string(),
+        api_key: None,
+        clear_api_key: false,
+        context_length: 8192,
+        max_output_tokens: 1024,
+        temperature: 0.1,
+        timeout_secs: 120,
+        max_concurrency: 1,
+        is_default: true,
+        enabled: true,
+    })
+    .await
+    .unwrap();
+
+    let proj = core
+        .create_project(CreateProjectInput {
+            name: "立即取消卡死请求测试".to_string(),
+            description: String::new(),
+            source_title: "卡死测试".to_string(),
+            adaptation_type: None,
+            target_episode_duration: Some(120),
+            fidelity_level: None,
+            narrative_style: None,
+            pacing: None,
+        })
+        .await
+        .unwrap();
+
+    let txt_path = temp.path().join("hung.txt");
+    std::fs::write(&txt_path, "第一章 慢请求测试\n林渊静坐于悬崖之巅。\n").unwrap();
+    let prev = core
+        .preview_novel_import(
+            ImportPreviewRequest {
+                project_id: proj.id.clone(),
+                file_path: txt_path.to_string_lossy().to_string(),
+                encoding_override: None,
+                custom_chapter_regex: None,
+            },
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    core.commit_novel_import(
+        ImportCommitRequest {
+            project_id: proj.id.clone(),
+            preview_id: prev.preview_id,
+            chapter_overrides: None,
+        },
+        CancellationToken::new(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    let job = core
+        .enqueue_novel_analysis_job(&proj.id, None, false)
+        .await
+        .unwrap();
+    let execution = core
+        .start_analysis_execution(&proj.id, &job.id, false, None)
+        .await
+        .unwrap();
+
+    let core_bg = core.clone();
+    let handle =
+        tokio::spawn(async move { core_bg.execute_analysis_job(execution).await.unwrap() });
+
+    // Wait until the request is actively in-flight and hung on the mock server
+    for _ in 0..100 {
+        if call_count.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(call_count.load(Ordering::SeqCst), 1);
+
+    // Calling cancel_job must immediately abort the in-flight HTTP request without waiting
+    core.cancel_job(&proj.id, &job.id).await.unwrap();
+    let cancelled = tokio::time::timeout(std::time::Duration::from_secs(3), handle)
+        .await
+        .expect("cancel must abort hung in-flight request within 3 seconds")
+        .unwrap();
+    assert_eq!(cancelled.status, "cancelled");
+
+    // Local aborted step is cleanly reverted to pending so user can retry later
+    let steps = core.list_job_steps(&proj.id, &job.id).await.unwrap();
+    assert_eq!(steps[0].status, "pending");
+
+    core.shutdown().await;
+}

@@ -565,7 +565,9 @@ export function AnalysisDashboardPage() {
                   }
                 >
                   <Pause className="h-3.5 w-3.5" />
-                  暂停
+                  {latestJob.currentStep?.includes("等待当前章节结束后暂停")
+                    ? "立即强制暂停"
+                    : "暂停"}
                 </Button>
               )}
               {(latestJob.status === "paused" || latestJob.status === "pending") && (

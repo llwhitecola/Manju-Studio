@@ -1,5 +1,16 @@
 # 更新日志（CHANGELOG）
 
+## V1.0.7（2026-12-17）— 云端模型 Schema 适配、一键默认模型与任务即时取消修复
+
+- **云端模型结构化输出 Schema 适配**：
+  - 在逐章分析与全书总览系统提示词中明确给出完整 JSON 嵌套字段结构模板（`relationships.source/target/relationship_type`、`events/world_rules/foreshadowing.title/description` 等），修复 DeepSeek 等 OpenAI 兼容云端模型仅在 `json_object` 模式下猜错嵌套字段名导致 Schema 校验失败的问题，同时大幅降低本地小模型校验重试率。
+  - 在 `invoke_with_json_repair` 修复重试提示中附带完整 JSON Schema 定义，提升一次重试修正成功率。
+- **逐章分析立即取消与强制暂停**：
+  - `JobControlRegistry` 为每个活跃任务注册实时 `CancellationToken` 并接入在途 HTTP/流式 AI 请求；点击「取消」立即中止慢请求或卡死请求（本地步骤回退 `pending`，远程在途步骤标记 `unknown_outcome` 防重复计费）。
+  - 暂停操作支持二次点击「立即强制暂停」中止卡住的在途请求，并支持直接结束无活跃 worker 的僵死 `running` 任务（不再等待 10 分钟租约过期）。
+- **模型管理与云端默认模型体验**：
+  - 模型卡片新增一键 **「设为默认」** 按钮；弹窗保存报错直接展示在弹窗内部（不再被遮罩遮挡）；勾选默认自动联动启用状态；10 类任务路由表直接显示当前默认模型名称；云端默认模型在「仅本地」隐私模式下显示一键切换混合模式提醒。
+
 ## V1.0.6（2026-12-17）— AI 任务中心与小说分析处理逻辑优化
 
 - **后端调度与分析引擎**：
