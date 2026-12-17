@@ -21,7 +21,7 @@ export function SettingsPage({ onOpenWizard }: SettingsPageProps) {
     // Strictly sanitized report: NEVER includes API keys, DPAPI ciphertext, or novel text
     const report = {
       generatedAt: new Date().toISOString(),
-      appVersion: bootstrap?.appVersion ?? "1.0.7",
+      appVersion: bootstrap?.appVersion ?? "1.0.8",
       runtime: "Tauri 2 + Rust Core + WebView2",
       userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "unknown",
       privacyMode: bootstrap?.privacyMode ?? "local_only",
@@ -58,7 +58,7 @@ export function SettingsPage({ onOpenWizard }: SettingsPageProps) {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">软件设置与运行诊断</h1>
           <p className="mt-1 text-xs text-muted-foreground">
-            Manju Studio V{bootstrap?.appVersion ?? "1.0.7"} · Windows 10/11 64-bit 本地桌面应用
+            Manju Studio V{bootstrap?.appVersion ?? "1.0.8"} · Windows 10/11 64-bit 本地桌面应用
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -151,6 +151,21 @@ export function SettingsPage({ onOpenWizard }: SettingsPageProps) {
               当前用户作用域
             </Badge>
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-sm">许可与非商用声明</CardTitle>
+          <CardDescription>Manju Studio Non-Commercial License</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-1.5 text-xs text-muted-foreground leading-relaxed">
+          <p className="font-medium text-foreground">
+            本软件仅限个人学习、研究与非商业用途免费使用，未经作者书面授权严禁用于任何商业用途。
+          </p>
+          <p>
+            禁止将本软件（含源代码、安装包、可执行文件及衍生版本）用于销售、有偿分发、SaaS 托管或集成至商业产品。使用者需自行确保所导入文本与生成内容的版权合规性。
+          </p>
         </CardContent>
       </Card>
     </div>

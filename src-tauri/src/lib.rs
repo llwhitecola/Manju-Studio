@@ -73,6 +73,8 @@ pub fn run() {
             analysis_cmds::job_cancel,
             analysis_cmds::job_retry,
             analysis_cmds::job_resolve_unknown_step,
+            analysis_cmds::job_resolve_all_unknown_steps,
+            analysis_cmds::job_delete_finished,
             analysis_cmds::job_steps_list,
             analysis_cmds::analysis_chapter_detail,
             analysis_cmds::analysis_cross_chapter_merge,

@@ -423,8 +423,42 @@ export function AnalysisDashboardPage() {
       </div>
 
       {error && (
-        <div className="rounded-md border border-destructive/40 bg-destructive/15 px-4 py-3 text-xs text-red-200">
-          {error}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/15 px-4 py-3 text-xs text-red-200">
+          <span>{error}</span>
+          {(error.includes("CONFLICT_ERROR") || error.includes("阻塞") || error.includes("结果未知")) && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busyAction !== null}
+                onClick={async () => {
+                  if (!activeProject) return;
+                  setBusyAction("unblock");
+                  try {
+                    const skipped = await ipc.jobResolveAllUnknownSteps(
+                      activeProject.id,
+                      null,
+                      "skip"
+                    );
+                    setError(null);
+                    setNotice(`已一键跳过 ${skipped} 个历史未知步骤并解除阻塞，现在可以重新发起分析`);
+                    await refreshAll();
+                  } catch (err) {
+                    setError(
+                      err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err)
+                    );
+                  } finally {
+                    setBusyAction(null);
+                  }
+                }}
+              >
+                一键跳过历史未知步骤
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setActivePage("tasks")}>
+                前往任务中心
+              </Button>
+            </div>
+          )}
         </div>
       )}
       {notice && (

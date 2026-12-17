@@ -161,6 +161,39 @@ pub async fn job_resolve_unknown_step(
 }
 
 #[tauri::command]
+pub async fn job_resolve_all_unknown_steps(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    job_id: Option<String>,
+    action: String,
+) -> Result<i64, AppErrorDto> {
+    let count = state
+        .core
+        .resolve_all_unknown_steps(&project_id, job_id.as_deref(), &action)
+        .await
+        .map_err(|e| e.to_dto())?;
+    let _ = app.emit("job:status_changed", job_id.as_deref().unwrap_or(""));
+    Ok(count)
+}
+
+#[tauri::command]
+pub async fn job_delete_finished(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    job_id: Option<String>,
+) -> Result<i64, AppErrorDto> {
+    let count = state
+        .core
+        .delete_finished_jobs(&project_id, job_id.as_deref())
+        .await
+        .map_err(|e| e.to_dto())?;
+    let _ = app.emit("job:status_changed", job_id.as_deref().unwrap_or(""));
+    Ok(count)
+}
+
+#[tauri::command]
 pub async fn job_cancel(
     app: AppHandle,
     state: State<'_, AppState>,

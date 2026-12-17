@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   ChevronDown,
   ChevronRight,
   Loader2,
@@ -9,6 +10,7 @@ import {
   RefreshCw,
   RotateCcw,
   Square,
+  Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -36,6 +38,7 @@ export function TaskCenterPage() {
   const [onlyProblemSteps, setOnlyProblemSteps] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const expandedJobIdRef = useRef<string | null>(null);
   expandedJobIdRef.current = expandedJobId;
 
@@ -43,6 +46,7 @@ export function TaskCenterPage() {
     setExpandedJobId(null);
     setStepsMap({});
     setActionError(null);
+    setActionNotice(null);
   }, [activeProject?.id]);
 
   useEffect(() => {
@@ -148,8 +152,26 @@ export function TaskCenterPage() {
     return jobs.filter((j) => j.status === "completed");
   }, [jobs, filter]);
 
-  async function runJobAction(fn: () => Promise<unknown>, refreshJobStepsId?: string) {
+  const unknownJobs = useMemo(
+    () => jobs.filter((j) => j.status === "unknown_outcome"),
+    [jobs]
+  );
+
+  const deletableCount = useMemo(
+    () =>
+      jobs.filter(
+        (j) => j.status === "completed" || j.status === "failed" || j.status === "cancelled"
+      ).length,
+    [jobs]
+  );
+
+  async function runJobAction(
+    fn: () => Promise<unknown>,
+    refreshJobStepsId?: string,
+    successMsg?: string
+  ) {
     setActionError(null);
+    setActionNotice(null);
     setActionBusy(true);
     try {
       await fn();
@@ -161,6 +183,7 @@ export function TaskCenterPage() {
           setStepsMap((prev) => ({ ...prev, [targetStepsId]: updated }));
         }
       }
+      if (successMsg) setActionNotice(successMsg);
     } catch (err) {
       setActionError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
     } finally {
@@ -168,14 +191,17 @@ export function TaskCenterPage() {
     }
   }
 
-  async function toggleSteps(jobId: string) {
+  async function toggleSteps(jobId: string, forceProblemsOnly?: boolean) {
     if (!activeProject) return;
-    if (expandedJobId === jobId) {
+    if (expandedJobId === jobId && forceProblemsOnly === undefined) {
       setExpandedJobId(null);
       return;
     }
-    setOnlyProblemSteps(false);
     const steps = await ipc.jobStepsList(activeProject.id, jobId).catch(() => []);
+    const hasProblem = steps.some(
+      (s) => s.status === "failed" || s.status === "unknown_outcome"
+    );
+    setOnlyProblemSteps(forceProblemsOnly ?? hasProblem);
     setStepsMap((prev) => ({ ...prev, [jobId]: steps }));
     setExpandedJobId(jobId);
   }
@@ -189,20 +215,95 @@ export function TaskCenterPage() {
             基于 SQLx 持久化的项目任务队列（支持实时进度推送、断点续跑、分块间隙暂停/取消与异常恢复）
           </p>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() =>
-            void runJobAction(async () => {
-              await refreshJobs();
-            })
-          }
-          disabled={!activeProject || actionBusy}
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          刷新任务
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {activeProject && deletableCount > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={actionBusy}
+              onClick={() =>
+                void runJobAction(
+                  async () => {
+                    const removed = await ipc.jobDeleteFinished(activeProject.id, null);
+                    setExpandedJobId(null);
+                    setActionNotice(`已清理 ${removed} 条已结束的历史任务`);
+                  },
+                  undefined
+                )
+              }
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              清理已结束任务 ({deletableCount})
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              void runJobAction(async () => {
+                await refreshJobs();
+              })
+            }
+            disabled={!activeProject || actionBusy}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            刷新任务
+          </Button>
+        </div>
       </div>
+
+      {activeProject && unknownJobs.length > 0 && (
+        <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-medium text-amber-200">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                有 {unknownJobs.length} 个历史任务存在「结果未知」步骤，正在阻塞对应章节发起新分析：
+                {unknownJobs.map((j) => `#${j.id.slice(0, 8)}`).join("、")}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={actionBusy}
+                onClick={() => {
+                  setFilter("attention");
+                  void toggleSteps(unknownJobs[0].id, true);
+                }}
+              >
+                定位阻塞步骤
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={actionBusy}
+                onClick={() =>
+                  void runJobAction(
+                    async () => {
+                      const count = await ipc.jobResolveAllUnknownSteps(
+                        activeProject.id,
+                        null,
+                        "skip"
+                      );
+                      setActionNotice(`已一键跳过 ${count} 个未知步骤并解除阻塞，现在可以发起新分析`);
+                    },
+                    undefined
+                  )
+                }
+              >
+                一键跳过全部未知步骤（解除阻塞）
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {actionNotice && (
+        <div className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs text-emerald-200">
+          {actionNotice}
+        </div>
+      )}
 
       <Card>
         {actionError && (
@@ -348,6 +449,30 @@ export function TaskCenterPage() {
                           >
                             <Square className="h-3 w-3" />
                             取消
+                          </Button>
+                        )}
+                        {(job.status === "completed" ||
+                          job.status === "failed" ||
+                          job.status === "cancelled") && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={actionBusy}
+                            title="删除此历史任务记录"
+                            onClick={() =>
+                              void runJobAction(
+                                async () => {
+                                  await ipc.jobDeleteFinished(activeProject.id, job.id);
+                                  if (expandedJobIdRef.current === job.id) {
+                                    setExpandedJobId(null);
+                                  }
+                                },
+                                undefined,
+                                `已删除历史任务 #${job.id.slice(0, 8)}`
+                              )
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-red-400" />
                           </Button>
                         )}
                       </div>

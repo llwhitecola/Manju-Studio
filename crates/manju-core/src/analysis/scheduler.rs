@@ -421,6 +421,135 @@ impl ManjuCore {
         self.get_job_summary(project_id, job_id).await
     }
 
+    /// 批量处理指定任务（或当前项目全部历史任务）中所有处于 `unknown_outcome` 状态的步骤。
+    /// `action` 支持 `"skip"`（跳过并解除阻塞）或 `"retry"`（重置为待执行）。
+    pub async fn resolve_all_unknown_steps(
+        &self,
+        project_id: &str,
+        job_id: Option<&str>,
+        action: &str,
+    ) -> ManjuResult<i64> {
+        let next_step_status = match action {
+            "retry" => "pending",
+            "skip" => "skipped",
+            other => {
+                return Err(ManjuError::Validation(format!(
+                    "不支持的批量处理动作：{other}（仅支持 retry 或 skip）"
+                )));
+            }
+        };
+
+        let pool = self.get_project_pool_for_id(project_id).await?;
+        let now = now_utc_iso();
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+
+        let affected = if let Some(jid) = job_id {
+            sqlx::query(
+                "UPDATE job_steps SET status = ?, last_error = NULL, updated_at = ?
+                 WHERE job_id = ? AND status = 'unknown_outcome'",
+            )
+            .bind(next_step_status)
+            .bind(&now)
+            .bind(jid)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+        } else {
+            sqlx::query(
+                "UPDATE job_steps SET status = ?, last_error = NULL, updated_at = ?
+                 WHERE status = 'unknown_outcome'",
+            )
+            .bind(next_step_status)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+        };
+
+        // Transition jobs that no longer have any unknown_outcome steps out of 'unknown_outcome'
+        let next_job_status = if action == "skip" && job_id.is_none() {
+            "cancelled"
+        } else {
+            "pending"
+        };
+        let next_job_msg = if next_job_status == "cancelled" {
+            "已一键跳过全部未知步骤并解除阻塞"
+        } else {
+            "已确认全部未知步骤，待继续执行"
+        };
+
+        if let Some(jid) = job_id {
+            sqlx::query(
+                "UPDATE jobs SET status = ?, current_step = ?, last_error = NULL, updated_at = ?
+                 WHERE id = ? AND status = 'unknown_outcome'
+                   AND NOT EXISTS (SELECT 1 FROM job_steps WHERE job_id = jobs.id AND status = 'unknown_outcome')",
+            )
+            .bind(next_job_status)
+            .bind(next_job_msg)
+            .bind(&now)
+            .bind(jid)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query(
+                "UPDATE jobs SET status = ?, current_step = ?, last_error = NULL, updated_at = ?
+                 WHERE status = 'unknown_outcome'
+                   AND NOT EXISTS (SELECT 1 FROM job_steps WHERE job_id = jobs.id AND status = 'unknown_outcome')",
+            )
+            .bind(next_job_status)
+            .bind(next_job_msg)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(affected as i64)
+    }
+
+    /// 清理已结束的历史任务（仅允许删除 `completed` / `failed` / `cancelled` 且不含在途或未知步骤的任务）。
+    pub async fn delete_finished_jobs(
+        &self,
+        project_id: &str,
+        job_id: Option<&str>,
+    ) -> ManjuResult<i64> {
+        let pool = self.get_project_pool_for_id(project_id).await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+
+        let deleted = if let Some(jid) = job_id {
+            let res = sqlx::query(
+                "DELETE FROM jobs
+                 WHERE id = ? AND status IN ('completed', 'failed', 'cancelled')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM job_steps WHERE job_id = jobs.id AND status IN ('running', 'unknown_outcome')
+                   )",
+            )
+            .bind(jid)
+            .execute(&mut *tx)
+            .await?;
+            if res.rows_affected() == 0 {
+                return Err(ManjuError::Conflict(
+                    "仅可删除已完成、已失败或已取消且不含未知步骤的任务".to_string(),
+                ));
+            }
+            res.rows_affected()
+        } else {
+            sqlx::query(
+                "DELETE FROM jobs
+                 WHERE status IN ('completed', 'failed', 'cancelled')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM job_steps WHERE job_id = jobs.id AND status IN ('running', 'unknown_outcome')
+                   )",
+            )
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+        };
+
+        tx.commit().await?;
+        Ok(deleted as i64)
+    }
+
     pub async fn preview_analysis_dispatch(
         &self,
         project_id: &str,
@@ -493,20 +622,26 @@ impl ManjuCore {
         }
 
         let target_ids: Vec<_> = scope.chapters.iter().map(|chapter| &chapter.id).collect();
-        let uncertain: bool = sqlx::query_scalar(
-            "SELECT EXISTS (
-                SELECT 1 FROM job_steps
-                WHERE status IN ('running', 'unknown_outcome') AND
-                  substr(target_ref, 1, instr(target_ref, '|') - 1) IN (SELECT value FROM json_each(?))
-            )",
+        let conflict: Option<(String, i64, Option<String>, String)> = sqlx::query_as(
+            "SELECT job_id, step_no, target_ref, status FROM job_steps
+             WHERE status IN ('running', 'unknown_outcome')
+               AND substr(target_ref, 1, instr(target_ref, '|') - 1) IN (SELECT value FROM json_each(?))
+             ORDER BY updated_at DESC LIMIT 1",
         )
         .bind(json!(target_ids).to_string())
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if uncertain {
-            return Err(ManjuError::Conflict(
-                "所选章节存在进行中或结果未知的步骤，请先在任务中心处理".to_string(),
-            ));
+        if let Some((conflict_job_id, step_no, target_ref, conflict_status)) = conflict {
+            let short_id: String = conflict_job_id.chars().take(8).collect();
+            let chapter_label = format_target_ref_label(target_ref.as_deref(), step_no);
+            let status_label = if conflict_status == "running" {
+                "进行中"
+            } else {
+                "结果未知"
+            };
+            return Err(ManjuError::Conflict(format!(
+                "所选章节被任务 #{short_id} 的{chapter_label}（{status_label}）阻塞，请先在「AI 任务中心」处理或一键跳过全部未知步骤"
+            )));
         }
 
         if !force_rerun {
@@ -836,14 +971,27 @@ impl ManjuCore {
             if request.is_some() {
                 break;
             }
-            let outstanding: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM job_steps WHERE job_id != ? AND status IN ('running', 'unknown_outcome')
-                 AND substr(target_ref, 1, instr(target_ref, '|') - 1) = ?)",
-            ).bind(&run.job_id).bind(step.chapter_id()).fetch_one(&mut *tx).await?;
-            if outstanding {
-                return Err(ManjuError::Conflict(
-                    "该章节在另一任务中正在执行或结果未知，请先处理对应步骤".to_string(),
-                ));
+            let outstanding: Option<(String, i64, Option<String>, String)> = sqlx::query_as(
+                "SELECT job_id, step_no, target_ref, status FROM job_steps
+                 WHERE job_id != ? AND status IN ('running', 'unknown_outcome')
+                   AND substr(target_ref, 1, instr(target_ref, '|') - 1) = ?
+                 ORDER BY updated_at DESC LIMIT 1",
+            )
+            .bind(&run.job_id)
+            .bind(step.chapter_id())
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some((conflict_job_id, step_no, target_ref, conflict_status)) = outstanding {
+                let short_id: String = conflict_job_id.chars().take(8).collect();
+                let chapter_label = format_target_ref_label(target_ref.as_deref(), step_no);
+                let status_label = if conflict_status == "running" {
+                    "进行中"
+                } else {
+                    "结果未知"
+                };
+                return Err(ManjuError::Conflict(format!(
+                    "{chapter_label}被另一任务 #{short_id}（{status_label}）阻塞，请先在「AI 任务中心」处理"
+                )));
             }
             let chapter_ids = [step.chapter_id().to_string()];
             let scope = analysis_scope(&mut tx, &run.project.id, Some(&chapter_ids)).await?;
@@ -2932,6 +3080,21 @@ fn dedup_json_objects_by_field(items: Vec<Value>, field: &str) -> Vec<Value> {
         }
     }
     out
+}
+
+fn format_target_ref_label(target_ref: Option<&str>, step_no: i64) -> String {
+    if let Some(raw) = target_ref {
+        let mut parts = raw.splitn(3, '|');
+        let _id = parts.next();
+        if let (Some(ch_no), Some(title)) = (parts.next(), parts.next()) {
+            let ch_no = ch_no.trim();
+            let title = title.trim();
+            if !ch_no.is_empty() && !title.is_empty() {
+                return format!("第 {ch_no} 章《{title}》");
+            }
+        }
+    }
+    format!("第 {step_no} 步")
 }
 
 fn sha256_hex(input: &str) -> String {

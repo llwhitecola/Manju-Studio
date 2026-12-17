@@ -472,6 +472,20 @@ export const ipc = {
       JobSummarySchema
     ),
 
+  jobResolveAllUnknownSteps: (
+    projectId: string,
+    jobId: string | null,
+    action: "retry" | "skip"
+  ): Promise<number> =>
+    callCommand(
+      "job_resolve_all_unknown_steps",
+      { projectId, jobId, action },
+      z.number()
+    ),
+
+  jobDeleteFinished: (projectId: string, jobId: string | null): Promise<number> =>
+    callCommand("job_delete_finished", { projectId, jobId }, z.number()),
+
   jobStepsList: (projectId: string, jobId: string): Promise<JobStepDto[]> =>
     callCommand("job_steps_list", { projectId, jobId }, z.array(JobStepDtoSchema)),
 
