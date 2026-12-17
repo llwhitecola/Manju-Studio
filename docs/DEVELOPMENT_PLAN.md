@@ -41,6 +41,7 @@
 
 ## 阶段变更日志
 
+- **2026-12-17（V1.0.3）** 发布备份恢复、逐章分析和剧本审核修复。Windows x64 本地通过 Rust 格式检查、Clippy、39 项 Rust 测试、TypeScript 类型检查、5 项 Vitest 测试及生产构建。Playwright 首次访问开发服务器超时，将本地单项超时上限调至 70 秒后，10 项 Chromium 模拟 IPC 测试全部通过。NSIS 安装包通过完整性检查，包内程序版本为 1.0.3，与本地发布构建逐字节比对，仅 Tauri 写入的 NSIS 包类型标记不同。
 - **2026-12-16（1.0.2 审查修订）** 备份移至独立目录，创建和恢复使用同一组解压上限。跨章归并保留已确认关系和原著证据。逐章分析在章节结束后释放执行权，远程发送前确认模型与章节范围。总览和改编引用当前原著版本，导入提交会核对归档文件与预览的哈希。剧本保存后按返回版本定稿，完整质量审核按实际版本更新待校验状态。Windows 上通过 Rust 格式检查、Clippy 与 39 项 Rust 测试、TypeScript 类型检查、5 项 Vitest 测试和生产构建。10 项 Playwright 模拟 IPC 用例在本机 Chrome 通过。原生 WebView2 159.0.4402.55 使用隔离数据验证了删除临时项目后恢复约 33.4 MiB 的数据库、暂停期间拒绝提前续跑且每章仅发送一次，以及从已定稿 v1 保存并批准 v2。Windows x64 NSIS 安装包通过归档完整性检查，包内程序的 SHA-256 与验收程序一致。
 - **2026-12-16（Stage 8 / V1.0 正式发布）**：升级版本至 `1.0.0`；新增首次启动向导（`FirstRunWizardModal`）与软件设置诊断页（`SettingsPage`）；完成离线无模型全链路与 Ollama 断连容错稳定性测试；编写 `docs/USER_MANUAL.md`、`CHANGELOG.md`、`docs/KNOWN_ISSUES.md`；在 Windows x64 环境构建并验证 NSIS 安装程序（`Manju Studio_1.0.0_x64-setup.exe`），全部 17 项 Rust 集成测试与前端质量门槛检查均通过。
 - **2026-12-16（Stage 7 / V0.7）**：完成 12 维 AI 质量审核引擎（`crates/manju-core/src/review/`）、多格式导出（TXT/Markdown/中文 `Microsoft YaHei` 排版 DOCX/JSON）与基于 SQLite `VACUUM INTO` 的 WAL 一致性项目备份包（严格不含密钥/app.db）及 SHA-256 校验恢复；新增质量审核页与导出备份中心页；通过全部 16 项 Rust 集成测试与前端质量门槛检查。
