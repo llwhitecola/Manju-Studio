@@ -21,8 +21,11 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input, Textarea } from "@/components/ui/input";
 import { ipc, IpcError } from "@/lib/ipc/client";
 import type {
+  CharacterVisualLookDto,
+  CharacterVisualOverviewItem,
   DurationReport,
   EpisodeOutlineDto,
+  SceneCharacterRef,
   SceneItem,
   ScriptContentPayload,
   ScriptDiffDto,
@@ -37,6 +40,7 @@ function emptyScene(sceneNumber: number): SceneItem {
     location: "未指定地点",
     timeDescription: "日",
     characters: [],
+    characterRefs: [],
     sceneDescription: "",
     actions: [{ text: "", durationSecs: 2.5 }],
     expressions: [],
@@ -74,8 +78,28 @@ export function ScriptEditorPage() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [visualChars, setVisualChars] = useState<CharacterVisualOverviewItem[]>([]);
+  const [looksByChar, setLooksByChar] = useState<Record<string, CharacterVisualLookDto[]>>({});
   const durationTimerRef = useRef<number | null>(null);
   const durationSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (!activeProject) return;
+    void ipc
+      .visualProfileList(activeProject.id)
+      .then((list) => setVisualChars(list))
+      .catch(() => {});
+  }, [activeProject]);
+
+  async function ensureLooksLoaded(characterId: string) {
+    if (!activeProject || looksByChar[characterId]) return;
+    try {
+      const list = await ipc.visualLookList(activeProject.id, characterId);
+      setLooksByChar((prev) => ({ ...prev, [characterId]: list }));
+    } catch {
+      // Ignore if character has no looks yet
+    }
+  }
 
   const activeVersion = versions.find((v) => v.id === activeVersionId) ?? null;
 
@@ -686,6 +710,101 @@ export function ScriptEditorPage() {
                         placeholder="出场人物（顿号分隔）"
                       />
                     </div>
+
+                    {/* Stage 9: Character Visual ID & Look Binding */}
+                    {visualChars.length > 0 && (
+                      <div className="rounded border border-border/70 bg-background/40 p-2.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-muted-foreground">
+                            人物视觉与造型绑定（characterRefs）
+                          </span>
+                          <select
+                            value=""
+                            onChange={(e) => {
+                              const cid = e.target.value;
+                              if (!cid) return;
+                              const ch = visualChars.find((v) => v.characterId === cid);
+                              if (!ch) return;
+                              const existing = scene.characterRefs ?? [];
+                              if (existing.some((r) => r.characterId === cid)) return;
+                              const nextRefs: SceneCharacterRef[] = [
+                                ...existing,
+                                {
+                                  characterId: ch.characterId,
+                                  characterName: ch.name,
+                                  lookId: ch.defaultLookId ?? null,
+                                },
+                              ];
+                              const nextNames = scene.characters.includes(ch.name)
+                                ? scene.characters
+                                : [...scene.characters, ch.name];
+                              updateScene(idx, {
+                                characters: nextNames,
+                                characterRefs: nextRefs,
+                              });
+                              void ensureLooksLoaded(ch.characterId);
+                            }}
+                            className="h-7 rounded border border-input bg-background px-2 text-[11px]"
+                          >
+                            <option value="">+ 关联人物与造型...</option>
+                            {visualChars.map((vc) => (
+                              <option key={vc.characterId} value={vc.characterId}>
+                                {vc.name}
+                                {vc.defaultLookName ? `（默认：${vc.defaultLookName}）` : ""}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        {(scene.characterRefs ?? []).length > 0 && (
+                          <div className="flex flex-wrap gap-2">
+                            {(scene.characterRefs ?? []).map((refItem, rIdx) => {
+                              const charLooks = looksByChar[refItem.characterId] ?? [];
+                              return (
+                                <div
+                                  key={refItem.characterId}
+                                  className="flex items-center gap-1.5 rounded border border-border bg-card px-2 py-1 text-[11px]"
+                                >
+                                  <span className="font-medium">{refItem.characterName}</span>
+                                  <select
+                                    value={refItem.lookId ?? ""}
+                                    onFocus={() => void ensureLooksLoaded(refItem.characterId)}
+                                    onChange={(e) => {
+                                      const nextRefs = [...(scene.characterRefs ?? [])];
+                                      nextRefs[rIdx] = {
+                                        ...refItem,
+                                        lookId: e.target.value || null,
+                                      };
+                                      updateScene(idx, { characterRefs: nextRefs });
+                                    }}
+                                    className="h-6 rounded border border-input bg-background px-1.5 text-[11px]"
+                                  >
+                                    <option value="">默认造型</option>
+                                    {charLooks.map((l) => (
+                                      <option key={l.id} value={l.id}>
+                                        {l.lookName}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    className="text-muted-foreground hover:text-red-400"
+                                    onClick={() => {
+                                      const nextRefs = (scene.characterRefs ?? []).filter(
+                                        (_, i) => i !== rIdx
+                                      );
+                                      updateScene(idx, { characterRefs: nextRefs });
+                                    }}
+                                    title="移除人物绑定"
+                                  >
+                                    ×
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     <div className="space-y-1">
                       <label className="text-[11px] text-muted-foreground">【画面描述】</label>

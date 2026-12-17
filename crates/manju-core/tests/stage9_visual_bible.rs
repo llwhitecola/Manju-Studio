@@ -680,3 +680,285 @@ async fn test_stage9_ai_visual_extraction_respects_lock_and_records_evidence() {
 
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn test_stage9_script_character_refs_context_injection_and_visual_review() {
+    use manju_core::{
+        RunReviewInput, SaveScriptDraftInput, SceneCharacterRef, SceneItem, ScriptContentPayload,
+        UpsertEpisodeOutlineInput, UpsertSeasonInput,
+    };
+
+    let temp = TempDir::new().unwrap();
+    let core = ManjuCore::initialize(temp.path().to_path_buf())
+        .await
+        .unwrap();
+    let proj = core
+        .create_project(CreateProjectInput {
+            name: "剧本视觉关联测试".to_string(),
+            description: String::new(),
+            source_title: "剧本视觉".to_string(),
+            adaptation_type: None,
+            target_episode_duration: Some(120),
+            fidelity_level: None,
+            narrative_style: None,
+            pacing: None,
+        })
+        .await
+        .unwrap();
+
+    let ch = core
+        .upsert_character(UpsertCharacterInput {
+            id: None,
+            project_id: proj.id.clone(),
+            name: "林渊".to_string(),
+            aliases: vec!["阿渊".to_string()],
+            gender: Some("男".to_string()),
+            age: Some("18".to_string()),
+            identity: Some("外门弟子".to_string()),
+            description: String::new(),
+            personality: "冷静".to_string(),
+            appearance: "黑发".to_string(),
+            background: String::new(),
+            motivation: String::new(),
+            goal: String::new(),
+            abilities: String::new(),
+            growth_arc: String::new(),
+            current_status: String::new(),
+            approval_status: None,
+        })
+        .await
+        .unwrap();
+
+    // Create an approved visual profile with a fixed visual anchor
+    let _vp = core
+        .upsert_character_visual_profile(UpsertCharacterVisualProfileInput {
+            project_id: proj.id.clone(),
+            character_id: ch.id.clone(),
+            apparent_age: "18".to_string(),
+            gender_expression: "男性".to_string(),
+            height: "182cm".to_string(),
+            body_type: "修长".to_string(),
+            body_proportions: "八头身".to_string(),
+            temperament: "冷峻".to_string(),
+            silhouette: "剑修轮廓".to_string(),
+            face_shape: "轮廓分明".to_string(),
+            facial_features: FacialFeatures::default(),
+            eyes: EyeFeatures::default(),
+            hair: HairFeatures::default(),
+            body_details: BodyDetails::default(),
+            skin_tone: "冷白".to_string(),
+            distinctive_features: vec!["右眉骨淡疤".to_string()],
+            color_palette: VisualColorPalette::default(),
+            fixed_traits: vec!["右眉骨淡疤".to_string()],
+            variable_traits: vec![],
+            other_traits: OtherVisualTraits::default(),
+            visual_style: "国风仙侠".to_string(),
+            visual_description: "黑发冷峻少年剑修".to_string(),
+            positive_prompt: String::new(),
+            negative_prompt: String::new(),
+            evidence: vec![],
+            change_reason: None,
+        })
+        .await
+        .unwrap();
+    core.approve_character_visual_profile(&proj.id, &ch.id, "approved")
+        .await
+        .unwrap();
+
+    // Create a look valid ONLY for episodes 5..10
+    let late_look = core
+        .upsert_character_visual_look(UpsertCharacterVisualLookInput {
+            id: None,
+            project_id: proj.id.clone(),
+            character_id: ch.id.clone(),
+            look_name: "后期黑甲造型".to_string(),
+            look_type: "combat".to_string(),
+            age_stage: "后期".to_string(),
+            chapter_start: None,
+            chapter_end: None,
+            episode_start: Some(5),
+            episode_end: Some(10),
+            story_stage: "决战篇".to_string(),
+            outfit: "玄铁黑甲".to_string(),
+            hairstyle: String::new(),
+            accessories: vec![],
+            footwear: String::new(),
+            body_condition: String::new(),
+            color_palette: VisualColorPalette::default(),
+            visual_description: String::new(),
+            positive_prompt: String::new(),
+            negative_prompt: String::new(),
+            is_default: false,
+            sort_order: None,
+            change_reason: None,
+        })
+        .await
+        .unwrap();
+
+    let ppool = core.get_project_pool_for_id(&proj.id).await.unwrap();
+    let plan_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO adaptation_plans (id, project_id, title, adaptation_mode, created_at, updated_at) VALUES (?, ?, '视觉测试总纲', 'faithful', ?, ?)",
+    )
+    .bind(&plan_id)
+    .bind(&proj.id)
+    .bind(&now)
+    .bind(&now)
+    .execute(&ppool)
+    .await
+    .unwrap();
+
+    let season = core
+        .upsert_season(UpsertSeasonInput {
+            id: None,
+            project_id: proj.id.clone(),
+            adaptation_plan_id: plan_id,
+            season_number: 1,
+            title: "第一季".to_string(),
+            synopsis: "视觉设定联动测试".to_string(),
+            core_conflict: "山门试炼".to_string(),
+            episode_count: 10,
+            climax: "决战".to_string(),
+            ending_hook: "悬念".to_string(),
+            bridge_to_next: String::new(),
+            approval_status: None,
+        })
+        .await
+        .unwrap();
+    let ep1 = core
+        .upsert_episode(UpsertEpisodeOutlineInput {
+            id: None,
+            project_id: proj.id.clone(),
+            season_id: season.id.clone(),
+            episode_number: 1,
+            title: "初入山门".to_string(),
+            synopsis: "林渊抵达山门".to_string(),
+            core_conflict: "山门试炼".to_string(),
+            climax: "发现裂痕".to_string(),
+            ending_hook: "石阶震动".to_string(),
+            next_episode_impact: String::new(),
+            estimated_duration: 120,
+            status: Some("approved".to_string()),
+        })
+        .await
+        .unwrap();
+
+    // 0. Context pack for episode 1 should inject confirmed visual anchors & NOT the ep 5..10 look
+    let ctx_pack =
+        manju_core::script::build_episode_context_pack(&ppool, &proj.id, &ep1.id, 16384, None)
+            .await
+            .unwrap();
+    assert!(
+        ctx_pack.system_prompt.contains("右眉骨淡疤")
+            || ctx_pack.user_prompt.contains("右眉骨淡疤"),
+        "context pack should inject confirmed fixed_traits_json into script prompt"
+    );
+    assert!(
+        !ctx_pack.system_prompt.contains("后期黑甲造型")
+            && !ctx_pack.user_prompt.contains("后期黑甲造型"),
+        "context pack for ep 1 must NOT inject ep 5..10 look"
+    );
+
+    // 1. Non-existent look_id must be rejected on save
+    let bad_save = core
+        .save_script_draft(SaveScriptDraftInput {
+            project_id: proj.id.clone(),
+            episode_id: ep1.id.clone(),
+            version_id: None,
+            revision_note: Some("非法造型测试".to_string()),
+            chars_per_minute: None,
+            content: ScriptContentPayload {
+                title: "初入山门".to_string(),
+                synopsis: "简介".to_string(),
+                ending_hook: "悬念".to_string(),
+                scenes: vec![SceneItem {
+                    scene_number: 1,
+                    location: "山门".to_string(),
+                    time_description: "清晨".to_string(),
+                    characters: vec!["林渊".to_string()],
+                    character_refs: vec![SceneCharacterRef {
+                        character_id: ch.id.clone(),
+                        character_name: "林渊".to_string(),
+                        look_id: Some("non-existent-look-id".to_string()),
+                    }],
+                    scene_description: "林渊走上山门".to_string(),
+                    actions: vec![],
+                    expressions: vec![],
+                    dialogues: vec![],
+                    narration: vec![],
+                    inner_monologue: vec![],
+                    emotion_cues: vec![],
+                    sound_effects: vec![],
+                    transition: "切至".to_string(),
+                    transition_secs: 1.0,
+                    pause_secs: 1.5,
+                    estimated_duration_secs: 10,
+                }],
+            },
+        })
+        .await;
+    assert!(
+        bad_save.is_err(),
+        "non-existent look_id must be intercepted"
+    );
+
+    // 2. Valid look_id from wrong episode (ep 5..10 used in ep 1) saves, and quality review flags it!
+    let saved = core
+        .save_script_draft(SaveScriptDraftInput {
+            project_id: proj.id.clone(),
+            episode_id: ep1.id.clone(),
+            version_id: None,
+            revision_note: Some("跨期造型测试".to_string()),
+            chars_per_minute: None,
+            content: ScriptContentPayload {
+                title: "初入山门".to_string(),
+                synopsis: "简介".to_string(),
+                ending_hook: "悬念".to_string(),
+                scenes: vec![SceneItem {
+                    scene_number: 1,
+                    location: "山门".to_string(),
+                    time_description: "清晨".to_string(),
+                    characters: vec!["林渊".to_string()],
+                    character_refs: vec![SceneCharacterRef {
+                        character_id: ch.id.clone(),
+                        character_name: "林渊".to_string(),
+                        look_id: Some(late_look.id.clone()),
+                    }],
+                    scene_description: "林渊走上山门".to_string(),
+                    actions: vec![],
+                    expressions: vec![],
+                    dialogues: vec![],
+                    narration: vec![],
+                    inner_monologue: vec![],
+                    emotion_cues: vec![],
+                    sound_effects: vec![],
+                    transition: "切至".to_string(),
+                    transition_secs: 1.0,
+                    pause_secs: 1.5,
+                    estimated_duration_secs: 10,
+                }],
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved.content.scenes[0].character_refs.len(), 1);
+
+    let review = core
+        .run_episode_review(RunReviewInput {
+            project_id: proj.id.clone(),
+            episode_id: ep1.id.clone(),
+            script_version_id: Some(saved.id.clone()),
+        })
+        .await
+        .unwrap();
+    assert!(
+        review
+            .issues
+            .iter()
+            .any(|i| i.issue_type == "visual_consistency" && i.severity == "high"),
+        "quality review must flag wrong-episode look usage as high visual_consistency issue"
+    );
+
+    core.shutdown().await;
+}

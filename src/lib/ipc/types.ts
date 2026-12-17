@@ -654,11 +654,19 @@ export const DialogueItemSchema = z.object({
 });
 export type DialogueItem = z.infer<typeof DialogueItemSchema>;
 
+export const SceneCharacterRefSchema = z.object({
+  characterId: z.string(),
+  characterName: z.string(),
+  lookId: z.string().nullable().optional(),
+});
+export type SceneCharacterRef = z.infer<typeof SceneCharacterRefSchema>;
+
 export const SceneItemSchema = z.object({
   sceneNumber: z.number(),
   location: z.string(),
   timeDescription: z.string(),
   characters: z.array(z.string()),
+  characterRefs: z.array(SceneCharacterRefSchema).optional(),
   sceneDescription: z.string(),
   actions: z.array(ActionItemSchema),
   expressions: z.array(z.string()),

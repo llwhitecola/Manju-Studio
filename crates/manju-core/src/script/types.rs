@@ -21,6 +21,15 @@ pub struct DialogueItem {
     pub emotion: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneCharacterRef {
+    pub character_id: String,
+    pub character_name: String,
+    #[serde(default)]
+    pub look_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneItem {
@@ -29,6 +38,8 @@ pub struct SceneItem {
     pub time_description: String,
     #[serde(default)]
     pub characters: Vec<String>,
+    #[serde(default)]
+    pub character_refs: Vec<SceneCharacterRef>,
     pub scene_description: String,
     #[serde(default)]
     pub actions: Vec<ActionItem>,

@@ -292,6 +292,7 @@ async fn test_rejected_bible_excluded_full_scene_diff_and_dpapi_rollback_safety(
         location: "青云山门".to_string(),
         time_description: "日".to_string(),
         characters: vec!["林渊".to_string()],
+        character_refs: vec![],
         scene_description: "林渊静立石阶。".to_string(),
         actions: vec![ActionItem {
             text: "抱拳".to_string(),

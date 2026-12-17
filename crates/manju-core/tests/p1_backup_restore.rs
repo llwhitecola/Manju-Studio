@@ -156,6 +156,7 @@ async fn test_backup_restore_tamper_detection_integrity_and_continued_editing() 
                     location: "青云山门".to_string(),
                     time_description: "黄昏".to_string(),
                     characters: vec!["林渊".to_string()],
+                    character_refs: vec![],
                     scene_description: "风雪交加，林渊立于山门前。".to_string(),
                     actions: vec![ActionItem {
                         text: "林渊抱拳行礼。".to_string(),

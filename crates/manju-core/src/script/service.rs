@@ -270,6 +270,46 @@ impl ManjuCore {
         mut input: SaveScriptDraftInput,
     ) -> ManjuResult<ScriptVersionDto> {
         let pool = self.get_project_pool_for_id(&input.project_id).await?;
+        // Validate any characterRefs (character_id must exist; look_id must belong to that character)
+        for scene in &input.content.scenes {
+            for cref in &scene.character_refs {
+                let char_ok: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM characters WHERE id = ? AND project_id = ?)",
+                )
+                .bind(&cref.character_id)
+                .bind(&input.project_id)
+                .fetch_one(&pool)
+                .await?;
+                if !char_ok {
+                    return Err(ManjuError::Validation(format!(
+                        "场景 {} 关联的人物 ID {} 不存在",
+                        scene.scene_number, cref.character_id
+                    )));
+                }
+                if let Some(lid) = cref
+                    .look_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let look_ok: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM character_visual_looks WHERE id = ? AND project_id = ? AND character_id = ?)",
+                    )
+                    .bind(lid)
+                    .bind(&input.project_id)
+                    .bind(&cref.character_id)
+                    .fetch_one(&pool)
+                    .await?;
+                    if !look_ok {
+                        return Err(ManjuError::Validation(format!(
+                            "场景 {} 为「{}」指定的造型 ID {} 不存在或不属于该人物",
+                            scene.scene_number, cref.character_name, lid
+                        )));
+                    }
+                }
+            }
+        }
+
         // Renumber scenes 1..=N sequentially
         for (idx, s) in input.content.scenes.iter_mut().enumerate() {
             s.scene_number = (idx + 1) as i64;
@@ -847,6 +887,7 @@ fn parse_single_scene(v: &Value, default_num: i64) -> SceneItem {
         location: str_field(v, "location", "未指定地点"),
         time_description: str_field(v, "time_description", "日"),
         characters: str_array(v, "characters"),
+        character_refs: Vec::new(),
         scene_description: str_field(v, "scene_description", ""),
         actions,
         expressions: str_array(v, "expressions"),

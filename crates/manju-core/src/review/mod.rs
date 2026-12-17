@@ -167,6 +167,122 @@ impl ManjuCore {
             ));
         }
 
+        // 1b. Deterministic Character Visual Consistency Check (Stage 9)
+        let ep_number: i64 = sqlx::query_scalar("SELECT episode_number FROM episodes WHERE id = ?")
+            .bind(&input.episode_id)
+            .fetch_one(&pool)
+            .await?;
+        for scene in &ver.content.scenes {
+            for cref in &scene.character_refs {
+                let actual_name: Option<String> = sqlx::query_scalar(
+                    "SELECT name FROM characters WHERE id = ? AND project_id = ?",
+                )
+                .bind(&cref.character_id)
+                .bind(&input.project_id)
+                .fetch_optional(&pool)
+                .await?;
+                match actual_name {
+                    None => {
+                        new_issues.push((
+                            "visual_consistency".to_string(),
+                            "critical".to_string(),
+                            format!(
+                                "场景 {} 引用了不存在的人物 ID（{} / {}）。",
+                                scene.scene_number, cref.character_name, cref.character_id
+                            ),
+                            "请在剧本编辑器中重新绑定有效的小说圣经人物 ID。".to_string(),
+                        ));
+                        continue;
+                    }
+                    Some(db_name) if db_name != cref.character_name => {
+                        let is_alias: bool = sqlx::query_scalar(
+                            "SELECT EXISTS(SELECT 1 FROM character_aliases WHERE character_id = ? AND alias = ?)",
+                        )
+                        .bind(&cref.character_id)
+                        .bind(&cref.character_name)
+                        .fetch_one(&pool)
+                        .await?;
+                        if !is_alias {
+                            new_issues.push((
+                                "visual_consistency".to_string(),
+                                "medium".to_string(),
+                                format!(
+                                    "场景 {} 人物姓名「{}」与关联人物 ID 对应名称「{}」不一致。",
+                                    scene.scene_number, cref.character_name, db_name
+                                ),
+                                "请核对人物绑定是否正确，避免误用同名或已改名角色。".to_string(),
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+
+                if let Some(lid) = cref
+                    .look_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let look_row = sqlx::query(
+                        "SELECT character_id, look_name, episode_start, episode_end
+                         FROM character_visual_looks
+                         WHERE id = ? AND project_id = ?",
+                    )
+                    .bind(lid)
+                    .bind(&input.project_id)
+                    .fetch_optional(&pool)
+                    .await?;
+                    match look_row {
+                        None => {
+                            new_issues.push((
+                                "visual_consistency".to_string(),
+                                "critical".to_string(),
+                                format!(
+                                    "场景 {} 为「{}」指定了不存在的造型 ID（{lid}）。",
+                                    scene.scene_number, cref.character_name
+                                ),
+                                "请在剧本编辑器中选择该人物的有效造型或切换为默认造型。"
+                                    .to_string(),
+                            ));
+                        }
+                        Some(lr) => {
+                            let owner_cid: String = lr.try_get("character_id")?;
+                            let look_name: String = lr.try_get("look_name")?;
+                            let ep_start: Option<i64> = lr.try_get("episode_start")?;
+                            let ep_end: Option<i64> = lr.try_get("episode_end")?;
+                            if owner_cid != cref.character_id {
+                                new_issues.push((
+                                    "visual_consistency".to_string(),
+                                    "critical".to_string(),
+                                    format!(
+                                        "场景 {} 为「{}」绑定了其他人物的造型「{look_name}」。",
+                                        scene.scene_number, cref.character_name
+                                    ),
+                                    "请更换为属于该人物本人的造型。".to_string(),
+                                ));
+                            } else if let Some(s) = ep_start
+                                && (ep_number < s || ep_end.is_some_and(|e| ep_number > e))
+                            {
+                                new_issues.push((
+                                    "visual_consistency".to_string(),
+                                    "high".to_string(),
+                                    format!(
+                                        "场景 {} 中「{}」使用了造型「{look_name}」（适用第 {}～{} 集），与当前第 {} 集不符。",
+                                        scene.scene_number,
+                                        cref.character_name,
+                                        s,
+                                        ep_end.map(|v| v.to_string()).unwrap_or_else(|| "末".to_string()),
+                                        ep_number
+                                    ),
+                                    "请确认是否误用了其他剧情阶段的造型。".to_string(),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let resolved_provider = self
             .resolve_configured_provider_for_task(AiTaskType::QualityReview)
             .await?;

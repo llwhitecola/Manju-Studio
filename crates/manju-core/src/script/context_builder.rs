@@ -64,9 +64,9 @@ pub async fn build_episode_context_pack(
 
     let max_allowed_chapter = max_chap_num.unwrap_or(ep_num.max(1));
 
-    // 1. Confirmed Story Bible Characters (only introduced by max_allowed_chapter, excluding rejected)
+    // 1. Confirmed Story Bible Characters + Visual Bible anchors & applicable look (anti-spoiler)
     let char_rows = sqlx::query(
-        "SELECT c.name, c.identity, c.personality, c.appearance, c.motivation, c.approval_status
+        "SELECT c.id, c.name, c.identity, c.personality, c.appearance, c.motivation, c.approval_status
          FROM characters c
          LEFT JOIN chapters fc ON fc.id = c.first_chapter_id
          WHERE c.project_id = ?
@@ -82,13 +82,76 @@ pub async fn build_episode_context_pack(
 
     let mut chars_block = String::new();
     for r in char_rows {
+        let cid: String = r.try_get("id")?;
         let name: String = r.try_get("name")?;
         let ident: String = r
             .try_get::<Option<String>, _>("identity")?
             .unwrap_or_default();
         let pers: String = r.try_get("personality")?;
         let app: String = r.try_get("appearance")?;
-        chars_block.push_str(&format!("- {name}：{ident} | 性格：{pers} | 外貌：{app}\n"));
+
+        // Load confirmed/locked visual anchors & applicable look for this episode/chapter (text-only)
+        let visual_row = sqlx::query(
+            "SELECT fixed_traits_json, visual_description
+             FROM character_visual_profiles
+             WHERE project_id = ? AND character_id = ? AND approval_status != 'rejected'",
+        )
+        .bind(project_id)
+        .bind(&cid)
+        .fetch_optional(pool)
+        .await?;
+
+        let look_row = sqlx::query(
+            "SELECT look_name, outfit, hairstyle, body_condition
+             FROM character_visual_looks
+             WHERE project_id = ? AND character_id = ? AND approval_status != 'rejected'
+               AND (
+                   (episode_start IS NOT NULL AND episode_start <= ? AND COALESCE(episode_end, 999999) >= ?)
+                   OR (chapter_start IS NOT NULL AND chapter_start <= ? AND COALESCE(chapter_end, 999999) >= ?)
+                   OR is_default = 1
+               )
+             ORDER BY
+               CASE WHEN episode_start IS NOT NULL AND episode_start <= ? AND COALESCE(episode_end, 999999) >= ? THEN 0
+                    WHEN chapter_start IS NOT NULL AND chapter_start <= ? AND COALESCE(chapter_end, 999999) >= ? THEN 1
+                    ELSE 2 END,
+               is_default DESC
+             LIMIT 1",
+        )
+        .bind(project_id)
+        .bind(&cid)
+        .bind(ep_num)
+        .bind(ep_num)
+        .bind(max_allowed_chapter)
+        .bind(max_allowed_chapter)
+        .bind(ep_num)
+        .bind(ep_num)
+        .bind(max_allowed_chapter)
+        .bind(max_allowed_chapter)
+        .fetch_optional(pool)
+        .await?;
+
+        let mut line = format!("- {name}：{ident} | 性格：{pers} | 外貌：{app}");
+        if let Some(vr) = visual_row {
+            let fixed_raw: String = vr.try_get("fixed_traits_json")?;
+            let fixed: Vec<String> = serde_json::from_str(&fixed_raw).unwrap_or_default();
+            if !fixed.is_empty() {
+                line.push_str(&format!(
+                    " | 固定视觉锚点（不可更改）：{}",
+                    fixed.join("、")
+                ));
+            }
+        }
+        if let Some(lr) = look_row {
+            let lname: String = lr.try_get("look_name")?;
+            let outfit: String = lr.try_get("outfit")?;
+            let cond: String = lr.try_get("body_condition")?;
+            line.push_str(&format!(" | 本集造型[{lname}]：{outfit}"));
+            if !cond.trim().is_empty() {
+                line.push_str(&format!("（状态：{cond}）"));
+            }
+        }
+        line.push('\n');
+        chars_block.push_str(&line);
     }
 
     // 2. Active Character Relationships valid at max_allowed_chapter (anti-spoiler, excluding rejected)

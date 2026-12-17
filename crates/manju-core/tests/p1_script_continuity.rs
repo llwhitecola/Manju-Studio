@@ -126,6 +126,7 @@ fn test_duration_estimator_accounts_for_all_five_components_independently() {
         location: "山门".to_string(),
         time_description: "夜".to_string(),
         characters: vec!["林渊".to_string()],
+        character_refs: vec![],
         scene_description: "风雪交加。".to_string(),
         actions: vec![ActionItem {
             text: "林渊拔剑挥斩三招。".to_string(),

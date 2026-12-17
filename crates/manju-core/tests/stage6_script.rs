@@ -129,6 +129,7 @@ fn test_duration_estimator_bounds_and_trim_candidates() {
         location: "山门".to_string(),
         time_description: "日".to_string(),
         characters: vec!["林渊".to_string()],
+        character_refs: vec![],
         scene_description: "林渊走过。".to_string(),
         actions: vec![ActionItem {
             text: "停步".to_string(),

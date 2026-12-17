@@ -192,6 +192,7 @@ async fn test_quality_review_docx_export_and_consistent_backup_restore() {
                     location: "青云山·山门".to_string(),
                     time_description: "黄昏".to_string(),
                     characters: vec!["林渊".to_string(), "守山弟子".to_string()],
+                    character_refs: vec![],
                     scene_description: "夕阳下，石阶上出现裂痕。".to_string(),
                     actions: vec![ActionItem {
                         text: "林渊低头观察裂痕。".to_string(),
