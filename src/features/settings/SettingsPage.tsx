@@ -21,7 +21,7 @@ export function SettingsPage({ onOpenWizard }: SettingsPageProps) {
     // Strictly sanitized report: NEVER includes API keys, DPAPI ciphertext, or novel text
     const report = {
       generatedAt: new Date().toISOString(),
-      appVersion: bootstrap?.appVersion ?? "1.0.4",
+      appVersion: bootstrap?.appVersion ?? "1.0.5",
       runtime: "Tauri 2 + Rust Core + WebView2",
       userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "unknown",
       privacyMode: bootstrap?.privacyMode ?? "local_only",
@@ -58,7 +58,7 @@ export function SettingsPage({ onOpenWizard }: SettingsPageProps) {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">软件设置与运行诊断</h1>
           <p className="mt-1 text-xs text-muted-foreground">
-            Manju Studio V{bootstrap?.appVersion ?? "1.0.4"} · Windows 10/11 64-bit 本地桌面应用
+            Manju Studio V{bootstrap?.appVersion ?? "1.0.5"} · Windows 10/11 64-bit 本地桌面应用
           </p>
         </div>
         <div className="flex items-center gap-2">

@@ -1,15 +1,40 @@
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use sha2::{Digest, Sha384};
 use sqlx::SqlitePool;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::error::ManjuResult;
 
 pub static APP_MIGRATOR: Migrator = sqlx::migrate!("./migrations/app");
 pub static PROJECT_MIGRATOR: Migrator = sqlx::migrate!("./migrations/project");
+
+fn migration_lock_for_path(db_path: &Path) -> Arc<AsyncMutex<()>> {
+    static LOCKS: OnceLock<StdMutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>> = OnceLock::new();
+    // Canonicalize the parent directory (which exists or is created before opening) plus the
+    // file name so the lock key is identical before and after the SQLite file is first created.
+    let key = match (db_path.parent(), db_path.file_name()) {
+        (Some(parent), Some(name)) => {
+            let _ = std::fs::create_dir_all(parent);
+            dunce::canonicalize(parent)
+                .unwrap_or_else(|_| parent.to_path_buf())
+                .join(name)
+        }
+        _ => dunce::canonicalize(db_path).unwrap_or_else(|_| db_path.to_path_buf()),
+    };
+    let mut map = LOCKS
+        .get_or_init(|| StdMutex::new(HashMap::new()))
+        .lock()
+        .expect("migration lock map poisoned");
+    map.entry(key)
+        .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+        .clone()
+}
 
 pub async fn open_sqlite_pool(db_path: &Path, max_connections: u32) -> ManjuResult<SqlitePool> {
     if let Some(parent) = db_path.parent() {
@@ -35,6 +60,8 @@ pub async fn open_sqlite_pool(db_path: &Path, max_connections: u32) -> ManjuResu
 }
 
 pub async fn open_and_migrate_app_db(db_path: &Path) -> ManjuResult<SqlitePool> {
+    let lock = migration_lock_for_path(db_path);
+    let _guard = lock.lock().await;
     let pool = open_sqlite_pool(db_path, 4).await?;
     reconcile_eol_migration_checksums(&pool, &APP_MIGRATOR).await?;
     APP_MIGRATOR.run(&pool).await?;
@@ -42,6 +69,8 @@ pub async fn open_and_migrate_app_db(db_path: &Path) -> ManjuResult<SqlitePool> 
 }
 
 pub async fn open_and_migrate_project_db(db_path: &Path) -> ManjuResult<SqlitePool> {
+    let lock = migration_lock_for_path(db_path);
+    let _guard = lock.lock().await;
     let pool = open_sqlite_pool(db_path, 4).await?;
     reconcile_eol_migration_checksums(&pool, &PROJECT_MIGRATOR).await?;
     PROJECT_MIGRATOR.run(&pool).await?;
@@ -192,5 +221,27 @@ mod tests {
             matches!(err, ManjuError::Migration(_)),
             "expected Migration error, got: {err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_open_and_migrate_project_db_does_not_race() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("project.db");
+
+        // Spawn 16 concurrent cold opens against the same unmigrated project.db
+        // (reproduces the multi-IPC race that previously caused
+        // `duplicate column name: document_id` on migration 4).
+        let tasks = (0..16).map(|_| {
+            let p = db_path.clone();
+            tokio::spawn(async move { open_and_migrate_project_db(&p).await })
+        });
+
+        let results = futures_util::future::join_all(tasks).await;
+        for res in results {
+            let pool = res
+                .expect("task join succeeded")
+                .expect("concurrent migration must succeed without duplicate column race");
+            pool.close().await;
+        }
     }
 }

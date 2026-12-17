@@ -1,5 +1,12 @@
 # 更新日志（CHANGELOG）
 
+## V1.0.5（2026-12-17）— 首次升级并发数据库迁移竞态修复
+
+- **数据库并发迁移加固**：
+  - 修复升级后首次打开项目时，前端多条并发 IPC 请求同时触发 `open_and_migrate_project_db` 导致 `while executing migration 4: duplicate column name: document_id` 或 `database is locked` 竞态失败的问题。
+  - 在 `ProjectService::get_or_open_project_pool` 中引入写锁双重检查，确保同一项目冷启动仅打开并迁移一次，同时避免泄露重复 `SqlitePool`。
+  - 在 `open_and_migrate_app_db` / `open_and_migrate_project_db` 中新增进程级按数据库路径分组的异步互斥锁，串行化 WAL 初始化、行尾校验自愈与 SQLx 迁移执行，并补齐 16 路并发冷启动迁移回归测试。
+
 ## V1.0.4（2026-12-17）— 数据库迁移换行符校验兼容热修复
 
 - **数据库迁移兼容性修复**：

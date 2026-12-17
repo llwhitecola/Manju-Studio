@@ -736,12 +736,16 @@ impl ManjuCore {
             return Ok(existing);
         }
 
+        // Double-checked locking: serialize cold-open + SQLx migration for the same project
+        // so concurrent frontend IPC calls cannot race `PROJECT_MIGRATOR.run` or leak pools.
+        let mut pools = self.project_pools.write().await;
+        if let Some(existing) = pools.get(id).cloned() {
+            return Ok(existing);
+        }
+
         let db_path = root_path.join("project.db");
         let pool = open_and_migrate_project_db(&db_path).await?;
-        self.project_pools
-            .write()
-            .await
-            .insert(id.to_string(), pool.clone());
+        pools.insert(id.to_string(), pool.clone());
         Ok(pool)
     }
 
