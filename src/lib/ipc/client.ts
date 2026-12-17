@@ -14,6 +14,11 @@ import {
   ChapterSegmentsPageSchema,
   ChapterSummaryDtoSchema,
   CharacterDtoSchema,
+  CharacterVisualAssetDtoSchema,
+  CharacterVisualLookDtoSchema,
+  CharacterVisualOverviewItemSchema,
+  CharacterVisualProfileDtoSchema,
+  CharacterVisualRevisionDtoSchema,
   CreateProjectInputSchema,
   DurationReportSchema,
   EpisodeOutlineDtoSchema,
@@ -43,6 +48,7 @@ import {
   TaskRouteDtoSchema,
   TimelineEventDtoSchema,
   UpdateProjectInputSchema,
+  VisualExportResultDtoSchema,
   WorldRuleDtoSchema,
   type AdaptationPlanDto,
   type AiRunRawOutputDto,
@@ -57,12 +63,19 @@ import {
   type ChapterSegmentsPage,
   type ChapterSummaryDto,
   type CharacterDto,
+  type CharacterVisualAssetDto,
+  type CharacterVisualLookDto,
+  type CharacterVisualOverviewItem,
+  type CharacterVisualProfileDto,
+  type CharacterVisualRevisionDto,
   type CreateProjectInput,
   type DurationReport,
   type EpisodeOutlineDto,
   type EvidenceItemDto,
   type ExportFormat,
   type ExportResultDto,
+  type VisualExportResultDto,
+  type VisualLockedSections,
   type ExportScope,
   type FactionDto,
   type ForeshadowingDto,
@@ -842,6 +855,188 @@ export const ipc = {
       { backupZipPath, overrideName: overrideName ?? null },
       ProjectDetailSchema
     ),
+
+  // Stage 9: Character Visual Bible IPC
+  visualProfileList: (projectId: string): Promise<CharacterVisualOverviewItem[]> =>
+    callCommand(
+      "visual_profile_list",
+      { projectId },
+      z.array(CharacterVisualOverviewItemSchema)
+    ),
+
+  visualProfileGet: (
+    projectId: string,
+    characterId: string
+  ): Promise<CharacterVisualProfileDto | null> =>
+    callCommand(
+      "visual_profile_get",
+      { projectId, characterId },
+      CharacterVisualProfileDtoSchema.nullable()
+    ),
+
+  visualProfileUpsert: (input: Record<string, unknown>): Promise<CharacterVisualProfileDto> =>
+    callCommand("visual_profile_upsert", { input }, CharacterVisualProfileDtoSchema),
+
+  visualProfileDelete: async (projectId: string, characterId: string): Promise<void> => {
+    try {
+      await invoke("visual_profile_delete", { projectId, characterId });
+    } catch (err) {
+      throw normalizeIpcError(err);
+    }
+  },
+
+  visualProfileApprove: (
+    projectId: string,
+    characterId: string,
+    status: string
+  ): Promise<CharacterVisualProfileDto> =>
+    callCommand(
+      "visual_profile_approve",
+      { projectId, characterId, status },
+      CharacterVisualProfileDtoSchema
+    ),
+
+  visualProfileSetLock: (
+    projectId: string,
+    characterId: string,
+    locked: boolean,
+    sections?: VisualLockedSections | null
+  ): Promise<CharacterVisualProfileDto> =>
+    callCommand(
+      "visual_profile_set_lock",
+      { projectId, characterId, locked, sections: sections ?? null },
+      CharacterVisualProfileDtoSchema
+    ),
+
+  visualLookList: (
+    projectId: string,
+    characterId: string
+  ): Promise<CharacterVisualLookDto[]> =>
+    callCommand(
+      "visual_look_list",
+      { projectId, characterId },
+      z.array(CharacterVisualLookDtoSchema)
+    ),
+
+  visualLookUpsert: (input: Record<string, unknown>): Promise<CharacterVisualLookDto> =>
+    callCommand("visual_look_upsert", { input }, CharacterVisualLookDtoSchema),
+
+  visualLookDelete: async (projectId: string, lookId: string): Promise<void> => {
+    try {
+      await invoke("visual_look_delete", { projectId, lookId });
+    } catch (err) {
+      throw normalizeIpcError(err);
+    }
+  },
+
+  visualLookApprove: (
+    projectId: string,
+    lookId: string,
+    status: string
+  ): Promise<CharacterVisualLookDto> =>
+    callCommand(
+      "visual_look_approve",
+      { projectId, lookId, status },
+      CharacterVisualLookDtoSchema
+    ),
+
+  visualLookSetLock: (
+    projectId: string,
+    lookId: string,
+    locked: boolean
+  ): Promise<CharacterVisualLookDto> =>
+    callCommand(
+      "visual_look_set_lock",
+      { projectId, lookId, locked },
+      CharacterVisualLookDtoSchema
+    ),
+
+  visualAssetImport: (input: {
+    projectId: string;
+    characterId: string;
+    lookId?: string | null;
+    sourceFilePath: string;
+    assetType: string;
+    description?: string;
+    tags?: string[];
+  }): Promise<CharacterVisualAssetDto> =>
+    callCommand("visual_asset_import", { input }, CharacterVisualAssetDtoSchema),
+
+  visualAssetList: (
+    projectId: string,
+    characterId: string,
+    lookId?: string | null
+  ): Promise<CharacterVisualAssetDto[]> =>
+    callCommand(
+      "visual_asset_list",
+      { projectId, characterId, lookId: lookId ?? null },
+      z.array(CharacterVisualAssetDtoSchema)
+    ),
+
+  visualAssetUpdate: (input: {
+    projectId: string;
+    assetId: string;
+    lookId?: string | null;
+    clearLookId?: boolean;
+    assetType?: string | null;
+    fileName?: string | null;
+    description?: string | null;
+    tags?: string[] | null;
+    sortOrder?: number | null;
+    isLocked?: boolean | null;
+  }): Promise<CharacterVisualAssetDto> =>
+    callCommand("visual_asset_update", { input }, CharacterVisualAssetDtoSchema),
+
+  visualAssetDelete: async (projectId: string, assetId: string): Promise<void> => {
+    try {
+      await invoke("visual_asset_delete", { projectId, assetId });
+    } catch (err) {
+      throw normalizeIpcError(err);
+    }
+  },
+
+  visualAssetReadDataUrl: (projectId: string, assetId: string): Promise<string> =>
+    callCommand("visual_asset_read_data_url", { projectId, assetId }, z.string()),
+
+  visualRevisionList: (
+    projectId: string,
+    characterId: string
+  ): Promise<CharacterVisualRevisionDto[]> =>
+    callCommand(
+      "visual_revision_list",
+      { projectId, characterId },
+      z.array(CharacterVisualRevisionDtoSchema)
+    ),
+
+  visualRevisionRestore: (
+    projectId: string,
+    revisionId: string
+  ): Promise<CharacterVisualProfileDto> =>
+    callCommand(
+      "visual_revision_restore",
+      { projectId, revisionId },
+      CharacterVisualProfileDtoSchema
+    ),
+
+  visualPromptCompose: (
+    projectId: string,
+    characterId: string,
+    lookId?: string | null
+  ): Promise<string> =>
+    callCommand(
+      "visual_prompt_compose",
+      { projectId, characterId, lookId: lookId ?? null },
+      z.string()
+    ),
+
+  visualPackExport: (request: {
+    projectId: string;
+    characterIds?: string[] | null;
+    format: "json" | "markdown" | "txt" | "zip";
+    includeAssets?: boolean;
+    outputPath?: string | null;
+  }): Promise<VisualExportResultDto> =>
+    callCommand("visual_pack_export", { request }, VisualExportResultDtoSchema),
 
   onProjectChanged: (handler: (payload: { action: string; projectId: string }) => void): Promise<UnlistenFn> =>
     listen<{ action: string; projectId: string }>("project:changed", (event) => {

@@ -20,6 +20,7 @@ export type NavPage =
   | "reader"
   | "analysis"
   | "bible"
+  | "visual-bible"
   | "adaptation"
   | "script-editor"
   | "review"

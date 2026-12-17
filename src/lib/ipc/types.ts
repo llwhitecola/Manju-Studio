@@ -784,3 +784,245 @@ export const BackupResultDtoSchema = z.object({
   createdAt: z.string(),
 });
 export type BackupResultDto = z.infer<typeof BackupResultDtoSchema>;
+
+// =============================================================================
+// Stage 9: Character Visual Bible Schemas
+// =============================================================================
+
+export const ColorSwatchSchema = z.object({
+  name: z.string(),
+  hex: z.string(),
+});
+export type ColorSwatch = z.infer<typeof ColorSwatchSchema>;
+
+export const VisualColorPaletteSchema = z.object({
+  primary: ColorSwatchSchema,
+  secondary: ColorSwatchSchema,
+  accent: ColorSwatchSchema,
+  eyeColor: ColorSwatchSchema,
+  hairColor: ColorSwatchSchema,
+  skinColor: ColorSwatchSchema,
+  outfitPrimary: ColorSwatchSchema,
+});
+export type VisualColorPalette = z.infer<typeof VisualColorPaletteSchema>;
+
+export const FacialFeaturesSchema = z.object({
+  forehead: z.string(),
+  eyebrows: z.string(),
+  nose: z.string(),
+  lips: z.string(),
+  jawline: z.string(),
+  specialMarks: z.string(),
+});
+export type FacialFeatures = z.infer<typeof FacialFeaturesSchema>;
+
+export const EyeFeaturesSchema = z.object({
+  shape: z.string(),
+  pupilColor: z.string(),
+  pupilHex: z.string(),
+  gaze: z.string(),
+});
+export type EyeFeatures = z.infer<typeof EyeFeaturesSchema>;
+
+export const HairFeaturesSchema = z.object({
+  style: z.string(),
+  color: z.string(),
+  colorHex: z.string(),
+  length: z.string(),
+  bangs: z.string(),
+  texture: z.string(),
+  accessories: z.string(),
+});
+export type HairFeatures = z.infer<typeof HairFeaturesSchema>;
+
+export const BodyDetailsSchema = z.object({
+  shoulderWidth: z.string(),
+  waistRatio: z.string(),
+  limbRatio: z.string(),
+  muscleTone: z.string(),
+  scars: z.string(),
+  birthmarks: z.string(),
+  tattoos: z.string(),
+  otherMarks: z.string(),
+});
+export type BodyDetails = z.infer<typeof BodyDetailsSchema>;
+
+export const OtherVisualTraitsSchema = z.object({
+  accessories: z.string(),
+  signatureProps: z.string(),
+  costumeDetails: z.string(),
+  signatureFeatures: z.string(),
+  forbiddenChanges: z.array(z.string()),
+});
+export type OtherVisualTraits = z.infer<typeof OtherVisualTraitsSchema>;
+
+export const VisualLockedSectionsSchema = z.object({
+  base: z.boolean(),
+  face: z.boolean(),
+  hair: z.boolean(),
+  body: z.boolean(),
+  colors: z.boolean(),
+});
+export type VisualLockedSections = z.infer<typeof VisualLockedSectionsSchema>;
+
+export const VisualAttributeEvidenceSchema = z.object({
+  field: z.string(),
+  value: z.string(),
+  source: z.string(),
+  chapterNumber: z.number().nullable().optional(),
+  quote: z.string(),
+  confidence: z.number(),
+  approvalStatus: z.string(),
+});
+export type VisualAttributeEvidence = z.infer<typeof VisualAttributeEvidenceSchema>;
+
+export const CharacterVisualOverviewItemSchema = z.object({
+  characterId: z.string(),
+  name: z.string(),
+  aliases: z.array(z.string()),
+  gender: z.string().nullable(),
+  age: z.string().nullable(),
+  identity: z.string().nullable(),
+  firstChapterId: z.string().nullable(),
+  firstChapterNumber: z.number().nullable(),
+  lastChapterId: z.string().nullable(),
+  hasVisualProfile: z.boolean(),
+  apparentAge: z.string(),
+  defaultLookId: z.string().nullable(),
+  defaultLookName: z.string().nullable(),
+  portraitAssetId: z.string().nullable(),
+  portraitRelativePath: z.string().nullable(),
+  lookCount: z.number(),
+  assetCount: z.number(),
+  visualStatus: z.string(),
+  completionPercent: z.number(),
+  isLocked: z.boolean(),
+  updatedAt: z.string(),
+});
+export type CharacterVisualOverviewItem = z.infer<typeof CharacterVisualOverviewItemSchema>;
+
+export const CharacterVisualProfileDtoSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  characterId: z.string(),
+  characterName: z.string(),
+  aliases: z.array(z.string()),
+  gender: z.string().nullable(),
+  originalAge: z.string().nullable(),
+  identity: z.string().nullable(),
+  originalAppearance: z.string(),
+  firstChapterNumber: z.number().nullable(),
+  lastChapterNumber: z.number().nullable(),
+  apparentAge: z.string(),
+  genderExpression: z.string(),
+  height: z.string(),
+  bodyType: z.string(),
+  bodyProportions: z.string(),
+  temperament: z.string(),
+  silhouette: z.string(),
+  faceShape: z.string(),
+  facialFeatures: FacialFeaturesSchema,
+  eyes: EyeFeaturesSchema,
+  hair: HairFeaturesSchema,
+  bodyDetails: BodyDetailsSchema,
+  skinTone: z.string(),
+  distinctiveFeatures: z.array(z.string()),
+  colorPalette: VisualColorPaletteSchema,
+  fixedTraits: z.array(z.string()),
+  variableTraits: z.array(z.string()),
+  otherTraits: OtherVisualTraitsSchema,
+  visualStyle: z.string(),
+  visualDescription: z.string(),
+  positivePrompt: z.string(),
+  negativePrompt: z.string(),
+  evidence: z.array(VisualAttributeEvidenceSchema),
+  lockedSections: VisualLockedSectionsSchema,
+  approvalStatus: z.string(),
+  isLocked: z.boolean(),
+  version: z.number(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type CharacterVisualProfileDto = z.infer<typeof CharacterVisualProfileDtoSchema>;
+
+export const CharacterVisualLookDtoSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  characterId: z.string(),
+  lookName: z.string(),
+  lookType: z.string(),
+  ageStage: z.string(),
+  chapterStart: z.number().nullable(),
+  chapterEnd: z.number().nullable(),
+  episodeStart: z.number().nullable(),
+  episodeEnd: z.number().nullable(),
+  storyStage: z.string(),
+  outfit: z.string(),
+  hairstyle: z.string(),
+  accessories: z.array(z.string()),
+  footwear: z.string(),
+  bodyCondition: z.string(),
+  colorPalette: VisualColorPaletteSchema,
+  visualDescription: z.string(),
+  positivePrompt: z.string(),
+  negativePrompt: z.string(),
+  isDefault: z.boolean(),
+  sortOrder: z.number(),
+  approvalStatus: z.string(),
+  isLocked: z.boolean(),
+  version: z.number(),
+  rangeOverlapWarnings: z.array(z.string()),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type CharacterVisualLookDto = z.infer<typeof CharacterVisualLookDtoSchema>;
+
+export const CharacterVisualAssetDtoSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  characterId: z.string(),
+  lookId: z.string().nullable(),
+  assetType: z.string(),
+  fileName: z.string(),
+  relativePath: z.string(),
+  mimeType: z.string(),
+  fileSize: z.number(),
+  width: z.number(),
+  height: z.number(),
+  sha256: z.string(),
+  description: z.string(),
+  tags: z.array(z.string()),
+  sortOrder: z.number(),
+  isLocked: z.boolean(),
+  fileExists: z.boolean(),
+  isDuplicateHash: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type CharacterVisualAssetDto = z.infer<typeof CharacterVisualAssetDtoSchema>;
+
+export const CharacterVisualRevisionDtoSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  characterId: z.string(),
+  lookId: z.string().nullable(),
+  revisionNumber: z.number(),
+  snapshot: z.unknown(),
+  changeSource: z.string(),
+  changeReason: z.string(),
+  approvalStatus: z.string(),
+  createdAt: z.string(),
+});
+export type CharacterVisualRevisionDto = z.infer<typeof CharacterVisualRevisionDtoSchema>;
+
+export const VisualExportResultDtoSchema = z.object({
+  outputPath: z.string(),
+  format: z.string(),
+  characterCount: z.number(),
+  lookCount: z.number(),
+  assetCount: z.number(),
+  bytesWritten: z.number(),
+  warnings: z.array(z.string()),
+  createdAt: z.string(),
+});
+export type VisualExportResultDto = z.infer<typeof VisualExportResultDtoSchema>;

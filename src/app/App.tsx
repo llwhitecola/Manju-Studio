@@ -13,6 +13,7 @@ import {
   Film,
   FolderKanban,
   LayoutDashboard,
+  Palette,
   Plus,
   Settings,
   Settings2,
@@ -37,6 +38,11 @@ const AnalysisDashboardPage = lazy(() =>
 );
 const StoryBiblePage = lazy(() =>
   import("@/features/bible/StoryBiblePage").then((m) => ({ default: m.StoryBiblePage }))
+);
+const CharacterVisualBiblePage = lazy(() =>
+  import("@/features/visual-bible/CharacterVisualBiblePage").then((m) => ({
+    default: m.CharacterVisualBiblePage,
+  }))
 );
 const ExportCenterPage = lazy(() =>
   import("@/features/export/ExportCenterPage").then((m) => ({ default: m.ExportCenterPage }))
@@ -74,6 +80,7 @@ const NAV_ITEMS: Array<{ id: NavPage; label: string; icon: typeof LayoutDashboar
   { id: "reader", label: "章节阅读器", icon: BookText },
   { id: "analysis", label: "小说分析", icon: BrainCircuit },
   { id: "bible", label: "小说圣经", icon: BookMarked },
+  { id: "visual-bible", label: "人物视觉设定", icon: Palette },
   { id: "adaptation", label: "改编规划", icon: Clapperboard },
   { id: "script-editor", label: "分集剧本", icon: Film },
   { id: "review", label: "质量审核", icon: ShieldAlert },
@@ -243,6 +250,9 @@ export function App() {
                   <AnalysisDashboardPage key={activeProject?.id ?? "none"} />
                 )}
                 {activePage === "bible" && <StoryBiblePage key={activeProject?.id ?? "none"} />}
+                {activePage === "visual-bible" && (
+                  <CharacterVisualBiblePage key={activeProject?.id ?? "none"} />
+                )}
                 {activePage === "adaptation" && (
                   <AdaptationPlanPage key={activeProject?.id ?? "none"} />
                 )}

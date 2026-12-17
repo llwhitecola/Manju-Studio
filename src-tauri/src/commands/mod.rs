@@ -7,3 +7,4 @@ pub mod model;
 pub mod project;
 pub mod review_export;
 pub mod script;
+pub mod visual_bible;
