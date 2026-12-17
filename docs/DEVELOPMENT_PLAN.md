@@ -1,6 +1,6 @@
 # Manju Studio — 分阶段开发任务书（DEVELOPMENT_PLAN）
 
-本项目严格采用**九阶段递增交付**（Stage 0 ～ Stage 8），每个阶段必须完成真实业务代码、自动化测试、质量门槛检查与独立 Git Commit 后，方可进入下一阶段。
+本项目严格采用**十阶段递增交付**（Stage 0 ～ Stage 9），每个阶段必须完成真实业务代码、自动化测试、质量门槛检查与独立 Git Commit 后，方可进入下一阶段。
 
 ---
 
@@ -17,6 +17,7 @@
 | **Stage 6** | V0.6 | 分集剧本生成与编辑器 | Context Builder（防剧透）、60～180s 漫剧剧本生成、精细时长估算、拖拽排序/局部重生成/版本对比/撤销恢复、前集修改联动待校验 | ✅ 已完成 |
 | **Stage 7** | V0.7 | 质量审核与导出备份 | 12 维 AI 质量审核（Critical/High/Medium/Low）、TXT / Markdown / DOCX / JSON 导出、WAL 一致性备份与恢复 | ✅ 已完成 |
 | **Stage 8** | V1.0 | Windows 发布与稳定性 | NSIS 安装包（WebView2 离线/在线策略）、软件图标、首次启动与模型向导、升级迁移、本地隔离与 50 万字压力验收 | ✅ 已完成 |
+| **Stage 9** | V1.1 | 人物视觉设定库（Character Visual Bible） | 数据库迁移 `0007_character_visual_bible.sql`、视觉档案/多造型/本地参考图库/修订历史、纯文本 AI 视觉提取与锁定防覆盖、剧本 `characterRefs` 造型绑定与视觉一致性审核、标准 ZIP/JSON/MD/TXT 视觉包导出与项目备份恢复联动 | ✅ 已完成 |
 
 ---
 
@@ -41,6 +42,7 @@
 
 ## 阶段变更日志
 
+- **2026-12-17（Stage 9 / 人物视觉设定库）**：分 5 个子阶段（Stage 9.1～9.5）完成人物视觉设定模块（Character Visual Bible）：新增项目库迁移 `0007_character_visual_bible.sql`（视觉档案/多造型/本地参考图资产/修订历史四张表）、Rust Core `visual_bible` 子模块（含 PNG/JPG/WEBP/BMP 本地导入与魔数/尺寸/SHA-256 校验、修订快照与回滚、纯文本 AI 提取与锁定防覆盖、JSON/Markdown/TXT/ZIP 视觉包导出及项目备份恢复联动）、21 个类型化 Tauri IPC 命令、独立侧边栏工作区「人物视觉设定」、剧本编辑器场景 `characterRefs` 人物与造型绑定、防剧透 Context Builder 视觉锚点注入与质量审核视觉一致性校验；严格保持零 AI 绘图边界，并全部通过 Rust/前端/E2E 验收门槛。
 - **2026-12-17（V1.0.3）** 发布备份恢复、逐章分析和剧本审核修复。Windows x64 本地通过 Rust 格式检查、Clippy、39 项 Rust 测试、TypeScript 类型检查、5 项 Vitest 测试及生产构建。Playwright 首次访问开发服务器超时，将本地单项超时上限调至 70 秒后，10 项 Chromium 模拟 IPC 测试全部通过。NSIS 安装包通过完整性检查，包内程序版本为 1.0.3，与本地发布构建逐字节比对，仅 Tauri 写入的 NSIS 包类型标记不同。
 - **2026-12-16（1.0.2 审查修订）** 备份移至独立目录，创建和恢复使用同一组解压上限。跨章归并保留已确认关系和原著证据。逐章分析在章节结束后释放执行权，远程发送前确认模型与章节范围。总览和改编引用当前原著版本，导入提交会核对归档文件与预览的哈希。剧本保存后按返回版本定稿，完整质量审核按实际版本更新待校验状态。Windows 上通过 Rust 格式检查、Clippy 与 39 项 Rust 测试、TypeScript 类型检查、5 项 Vitest 测试和生产构建。10 项 Playwright 模拟 IPC 用例在本机 Chrome 通过。原生 WebView2 159.0.4402.55 使用隔离数据验证了删除临时项目后恢复约 33.4 MiB 的数据库、暂停期间拒绝提前续跑且每章仅发送一次，以及从已定稿 v1 保存并批准 v2。Windows x64 NSIS 安装包通过归档完整性检查，包内程序的 SHA-256 与验收程序一致。
 - **2026-12-16（Stage 8 / V1.0 正式发布）**：升级版本至 `1.0.0`；新增首次启动向导（`FirstRunWizardModal`）与软件设置诊断页（`SettingsPage`）；完成离线无模型全链路与 Ollama 断连容错稳定性测试；编写 `docs/USER_MANUAL.md`、`CHANGELOG.md`、`docs/KNOWN_ISSUES.md`；在 Windows x64 环境构建并验证 NSIS 安装程序（`Manju Studio_1.0.0_x64-setup.exe`），全部 17 项 Rust 集成测试与前端质量门槛检查均通过。
