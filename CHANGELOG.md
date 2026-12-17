@@ -1,5 +1,12 @@
 # 更新日志（CHANGELOG）
 
+## V1.0.4（2026-12-17）— 数据库迁移换行符校验兼容热修复
+
+- **数据库迁移兼容性修复**：
+  - 修复从旧版本升级到 V1.0.3 打开已有项目或恢复旧备份时，因 `0003_job_unknown_outcome.sql` 跨环境 CRLF/LF 换行符差异触发 `[DB_MIGRATION_ERROR] 数据库迁移失败：migration 3 was previously applied but has been modified` 的问题。
+  - 新增 `.gitattributes` 统一锁定 `crates/manju-core/migrations/**/*.sql` 为 LF 换行符，并将 `0003_job_unknown_outcome.sql` 规范化为 LF。
+  - 在 `open_and_migrate_app_db` / `open_and_migrate_project_db` 中新增行尾校验自愈逻辑：仅当 `_sqlx_migrations` 已记录的校验和与当前嵌入迁移 SQL 的 LF/CRLF 等价 SHA-384 一致时自动同步，对真实篡改或损坏仍保持严格拦截。
+
 ## V1.0.3（2026-12-17）— 备份恢复、逐章分析与剧本定稿修复
 
 - **项目备份**：默认保存到数据根目录的 `Backups/<项目 ID>/`，删除项目时先迁出旧版项目内的备份。创建和恢复采用相同的大小限制，数据库和原著单文件上限为 256 MiB，解压后总量上限为 1 GiB。

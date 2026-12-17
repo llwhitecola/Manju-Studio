@@ -1,13 +1,15 @@
 use std::path::Path;
 use std::time::Duration;
 
+use sha2::{Digest, Sha384};
 use sqlx::SqlitePool;
+use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
 use crate::error::ManjuResult;
 
-pub static APP_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/app");
-pub static PROJECT_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/project");
+pub static APP_MIGRATOR: Migrator = sqlx::migrate!("./migrations/app");
+pub static PROJECT_MIGRATOR: Migrator = sqlx::migrate!("./migrations/project");
 
 pub async fn open_sqlite_pool(db_path: &Path, max_connections: u32) -> ManjuResult<SqlitePool> {
     if let Some(parent) = db_path.parent() {
@@ -34,14 +36,72 @@ pub async fn open_sqlite_pool(db_path: &Path, max_connections: u32) -> ManjuResu
 
 pub async fn open_and_migrate_app_db(db_path: &Path) -> ManjuResult<SqlitePool> {
     let pool = open_sqlite_pool(db_path, 4).await?;
+    reconcile_eol_migration_checksums(&pool, &APP_MIGRATOR).await?;
     APP_MIGRATOR.run(&pool).await?;
     Ok(pool)
 }
 
 pub async fn open_and_migrate_project_db(db_path: &Path) -> ManjuResult<SqlitePool> {
     let pool = open_sqlite_pool(db_path, 4).await?;
+    reconcile_eol_migration_checksums(&pool, &PROJECT_MIGRATOR).await?;
     PROJECT_MIGRATOR.run(&pool).await?;
     Ok(pool)
+}
+
+/// Reconcile `_sqlx_migrations` checksums when an already-applied migration differs ONLY by
+/// LF vs CRLF line endings (e.g. databases created by V1.0.1/V1.0.2 Windows builds before
+/// `.gitattributes` enforced LF on `migrations/**/*.sql`).
+///
+/// Any checksum that does not match either the LF or CRLF SHA-384 of the embedded SQL is left
+/// untouched so SQLx still rejects genuine tampering or corruption.
+async fn reconcile_eol_migration_checksums(
+    pool: &SqlitePool,
+    migrator: &Migrator,
+) -> ManjuResult<()> {
+    let table_exists: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations'",
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    if table_exists.is_none() {
+        return Ok(());
+    }
+
+    let applied: Vec<(i64, Vec<u8>)> =
+        sqlx::query_as("SELECT version, checksum FROM _sqlx_migrations")
+            .fetch_all(pool)
+            .await?;
+
+    for (version, stored_checksum) in applied {
+        let Some(migration) = migrator.iter().find(|m| m.version == version) else {
+            continue;
+        };
+        if stored_checksum.as_slice() == migration.checksum.as_ref() {
+            continue;
+        }
+
+        let lf_sql = migration.sql.replace("\r\n", "\n");
+        let crlf_sql = lf_sql.replace('\n', "\r\n");
+        let lf_checksum = Sha384::digest(lf_sql.as_bytes());
+        let crlf_checksum = Sha384::digest(crlf_sql.as_bytes());
+
+        if stored_checksum.as_slice() == lf_checksum.as_slice()
+            || stored_checksum.as_slice() == crlf_checksum.as_slice()
+        {
+            sqlx::query("UPDATE _sqlx_migrations SET checksum = ?1 WHERE version = ?2")
+                .bind(migration.checksum.as_ref())
+                .bind(version)
+                .execute(pool)
+                .await?;
+            tracing::info!(
+                migration_version = version,
+                "Normalized EOL-only checksum difference in _sqlx_migrations"
+            );
+        }
+    }
+
+    Ok(())
 }
 
 /// 启动自检：在单连接上确认 SQLite 编译支持 FTS5 且 trigram 分词器可用
@@ -66,4 +126,71 @@ pub async fn verify_fts5_trigram(pool: &SqlitePool) -> ManjuResult<bool> {
         .await?;
 
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ManjuError;
+
+    #[tokio::test]
+    async fn test_reconcile_eol_migration_checksum_heals_crlf_and_rejects_tamper() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("project.db");
+
+        // 1. Create a migrated project database.
+        let pool = open_and_migrate_project_db(&db_path)
+            .await
+            .expect("initial migrate");
+
+        // 2. Replace migration 3's stored checksum with its CRLF SHA-384 (as produced by
+        //    Windows builds before `.gitattributes` enforced LF).
+        let m3 = PROJECT_MIGRATOR
+            .iter()
+            .find(|m| m.version == 3)
+            .expect("migration 3 exists");
+        let lf_sql = m3.sql.replace("\r\n", "\n");
+        let crlf_sql = lf_sql.replace('\n', "\r\n");
+        let crlf_checksum = Sha384::digest(crlf_sql.as_bytes());
+        assert_ne!(
+            crlf_checksum.as_slice(),
+            m3.checksum.as_ref(),
+            "migration 3 must be embedded with LF so CRLF checksum differs"
+        );
+
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = ?1 WHERE version = 3")
+            .bind(crlf_checksum.as_slice())
+            .execute(&pool)
+            .await
+            .expect("inject crlf checksum");
+        pool.close().await;
+
+        // 3. Reopening must transparently reconcile the EOL-only mismatch and succeed.
+        let healed_pool = open_and_migrate_project_db(&db_path)
+            .await
+            .expect("EOL-only checksum mismatch should be reconciled");
+        let stored_after: Vec<u8> =
+            sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version = 3")
+                .fetch_one(&healed_pool)
+                .await
+                .expect("fetch reconciled checksum");
+        assert_eq!(stored_after.as_slice(), m3.checksum.as_ref());
+
+        // 4. Genuine tampering (neither LF nor CRLF checksum) must still be rejected.
+        let tampered = vec![0xABu8; 48];
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = ?1 WHERE version = 3")
+            .bind(tampered.as_slice())
+            .execute(&healed_pool)
+            .await
+            .expect("inject tampered checksum");
+        healed_pool.close().await;
+
+        let err = open_and_migrate_project_db(&db_path)
+            .await
+            .expect_err("tampered migration checksum must still fail");
+        assert!(
+            matches!(err, ManjuError::Migration(_)),
+            "expected Migration error, got: {err:?}"
+        );
+    }
 }
