@@ -95,6 +95,11 @@ struct AnalysisScope {
     chapters: Vec<AnalysisChapter>,
 }
 
+enum ChapterRunOutcome {
+    Completed,
+    Interrupted,
+}
+
 pub struct AnalysisExecution {
     project: crate::domain::ProjectDetail,
     pool: SqlitePool,
@@ -270,6 +275,19 @@ impl ManjuCore {
             )
             .bind(&jid)
             .fetch_one(&mut *tx)
+            .await?;
+
+            // Reset any chapter stuck in 'running' state for this stale job back to 'pending'
+            sqlx::query(
+                "UPDATE chapters SET analysis_status = 'pending', updated_at = ?
+                 WHERE analysis_status = 'running' AND id IN (
+                     SELECT substr(target_ref, 1, instr(target_ref, '|') - 1)
+                     FROM job_steps WHERE job_id = ? AND status = 'running'
+                 )",
+            )
+            .bind(&now)
+            .bind(&jid)
+            .execute(&mut *tx)
             .await?;
 
             if inflight_steps > 0 {
@@ -655,6 +673,18 @@ impl ManjuCore {
         &self,
         execution: AnalysisExecution,
     ) -> ManjuResult<JobSummary> {
+        self.execute_analysis_job_with_progress(execution, |_| {})
+            .await
+    }
+
+    pub async fn execute_analysis_job_with_progress<F>(
+        &self,
+        execution: AnalysisExecution,
+        on_progress: F,
+    ) -> ManjuResult<JobSummary>
+    where
+        F: Fn(&str) + Send + Sync,
+    {
         let pool = &execution.pool;
         let job_id = &execution.job_id;
         let heartbeat = async {
@@ -677,12 +707,13 @@ impl ManjuCore {
         };
         let result = tokio::select! {
             biased;
-            result = self.execute_analysis_steps(&execution) => result,
+            result = self.execute_analysis_steps(&execution, &on_progress) => result,
             result = heartbeat => result,
         };
         if let Err(err) = result {
             self.record_analysis_execution_error(&execution, &err)
                 .await?;
+            on_progress(job_id);
             return Err(err);
         }
         self.get_job_summary(&execution.project.id, job_id).await
@@ -728,7 +759,14 @@ impl ManjuCore {
         Ok(())
     }
 
-    async fn execute_analysis_steps(&self, run: &AnalysisExecution) -> ManjuResult<()> {
+    async fn execute_analysis_steps<F>(
+        &self,
+        run: &AnalysisExecution,
+        on_progress: &F,
+    ) -> ManjuResult<()>
+    where
+        F: Fn(&str) + Send + Sync,
+    {
         let semaphore = self
             .job_controls()
             .semaphore_for_model(&run.profile.id, run.profile.max_concurrency as usize)
@@ -807,6 +845,14 @@ impl ManjuCore {
                 ));
             }
             sqlx::query(
+                "UPDATE chapters SET analysis_status = 'running', updated_at = ?
+                 WHERE id = ? AND analysis_status != 'completed'",
+            )
+            .bind(&now)
+            .bind(&chapter.id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
                 "UPDATE jobs SET current_step = ?, updated_at = ? WHERE id = ? AND attempt = ?",
             )
             .bind(format!(
@@ -819,12 +865,14 @@ impl ManjuCore {
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
+            on_progress(&run.job_id);
 
             let result = self
-                .analyze_single_chapter(run, step, chapter, segments)
+                .analyze_single_chapter(run, step, chapter, segments, on_progress)
                 .await;
             match result {
-                Ok(()) => completed += 1,
+                Ok(ChapterRunOutcome::Completed) => completed += 1,
+                Ok(ChapterRunOutcome::Interrupted) => break,
                 Err(err)
                     if matches!(
                         err,
@@ -845,6 +893,7 @@ impl ManjuCore {
                         .bind(&now).bind(&chapter.id).execute(&mut *tx).await?;
                     tx.commit().await?;
                     last_error = Some(err_msg);
+                    on_progress(&run.job_id);
                     if matches!(err, ManjuError::ProviderAuth(_) | ManjuError::Security(_)) {
                         break;
                     }
@@ -853,6 +902,7 @@ impl ManjuCore {
             sqlx::query("UPDATE jobs SET progress = ?, updated_at = ? WHERE id = ? AND attempt = ? AND status = 'running'")
                 .bind(completed as f64 / total as f64).bind(now_utc_iso())
                 .bind(&run.job_id).bind(run.attempt).execute(&run.pool).await?;
+            on_progress(&run.job_id);
         }
 
         let mut tx = run.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -889,6 +939,7 @@ impl ManjuCore {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        on_progress(&run.job_id);
         Ok(())
     }
 
@@ -1571,13 +1622,17 @@ impl ManjuCore {
         Ok(list)
     }
 
-    async fn analyze_single_chapter(
+    async fn analyze_single_chapter<F>(
         &self,
         run: &AnalysisExecution,
         step: &AnalysisStep,
         chapter: &AnalysisChapter,
         segments: Vec<(String, String)>,
-    ) -> ManjuResult<()> {
+        on_progress: &F,
+    ) -> ManjuResult<ChapterRunOutcome>
+    where
+        F: Fn(&str) + Send + Sync,
+    {
         let pool = &run.pool;
         let project_root = Path::new(&run.project.root_path);
         let project_id = run.project.id.as_str();
@@ -1593,7 +1648,7 @@ impl ManjuCore {
             verify_execution(&mut tx, job_id, run.attempt).await?;
             complete_analysis_step(&mut tx, &step.id, &now_utc_iso()).await?;
             tx.commit().await?;
-            return Ok(());
+            return Ok(ChapterRunOutcome::Completed);
         }
 
         // Chunk chapter based on model context budget (~1.2 chars per token, reserve 50% for prompt/output)
@@ -1612,6 +1667,60 @@ impl ManjuCore {
         let mut all_foreshadowing = Vec::new();
 
         for (idx, chunk_text) in chunks.iter().enumerate() {
+            // Respect pause/cancel requests between chunks of a long chapter so we don't waste
+            // tokens on remaining chunks, while safely reverting this step to 'pending' for resume.
+            let pending_ctrl: Option<String> = sqlx::query_scalar(
+                "SELECT control_request FROM jobs WHERE id = ? AND attempt = ? AND status = 'running'",
+            )
+            .bind(job_id)
+            .bind(run.attempt)
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+            if pending_ctrl.is_some() {
+                let now = now_utc_iso();
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+                verify_execution(&mut tx, job_id, run.attempt).await?;
+                sqlx::query(
+                    "UPDATE job_steps SET status = 'pending', updated_at = ?
+                     WHERE id = ? AND status = 'running'",
+                )
+                .bind(&now)
+                .bind(&step.id)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "UPDATE chapters SET analysis_status = 'pending', updated_at = ?
+                     WHERE id = ? AND analysis_status = 'running'",
+                )
+                .bind(&now)
+                .bind(chapter_id)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                on_progress(job_id);
+                return Ok(ChapterRunOutcome::Interrupted);
+            }
+
+            if chunks.len() > 1 {
+                let _ = sqlx::query(
+                    "UPDATE jobs SET current_step = ?, updated_at = ? WHERE id = ? AND attempt = ? AND status = 'running'",
+                )
+                .bind(format!(
+                    "正在分析第 {} 章：{}（第 {}/{} 块）",
+                    chapter_number,
+                    chapter_title,
+                    idx + 1,
+                    chunks.len()
+                ))
+                .bind(now_utc_iso())
+                .bind(job_id)
+                .bind(run.attempt)
+                .execute(pool)
+                .await;
+                on_progress(job_id);
+            }
+
             verify_execution(&mut *pool.acquire().await?, job_id, run.attempt).await?;
             crate::security::enforce_privacy_policy(
                 self.get_privacy_mode().await?,
@@ -1661,6 +1770,13 @@ impl ManjuCore {
                 extend_json_array(&val, "events", &mut all_events);
                 extend_json_array(&val, "foreshadowing", &mut all_foreshadowing);
             }
+        }
+
+        // Deduplicate named entities extracted across multiple chunks of the same chapter
+        if chunks.len() > 1 {
+            all_locations = dedup_json_objects_by_field(all_locations, "name");
+            all_factions = dedup_json_objects_by_field(all_factions, "name");
+            all_props = dedup_json_objects_by_field(all_props, "name");
         }
 
         // Persist chapter summary + Story Bible candidates + verified evidence in a short atomic transaction
@@ -2390,7 +2506,7 @@ impl ManjuCore {
 
         complete_analysis_step(&mut tx, &step.id, &now).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(ChapterRunOutcome::Completed)
     }
 }
 
@@ -2599,6 +2715,18 @@ fn extend_json_array(v: &Value, key: &str, out: &mut Vec<Value>) {
     if let Some(arr) = v.get(key).and_then(Value::as_array) {
         out.extend(arr.iter().cloned());
     }
+}
+
+fn dedup_json_objects_by_field(items: Vec<Value>, field: &str) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let key = json_str(&item, field);
+        if key.is_empty() || seen.insert(key) {
+            out.push(item);
+        }
+    }
+    out
 }
 
 fn sha256_hex(input: &str) -> String {

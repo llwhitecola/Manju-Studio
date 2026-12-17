@@ -107,8 +107,14 @@ async fn launch_job(
     let jid = job_id.to_string();
     let pid = project_id.to_string();
     let _ = app.emit("job:status_changed", &jid);
+    let app_progress = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(err) = core.execute_analysis_job(execution).await {
+        let res = core
+            .execute_analysis_job_with_progress(execution, move |changed_id| {
+                let _ = app_progress.emit("job:status_changed", changed_id);
+            })
+            .await;
+        if let Err(err) = res {
             tracing::warn!(job_id = %jid, error = %err, "Analysis execution failed");
             let _ = app.emit("job:execution_error", (&pid, err.to_dto()));
         }

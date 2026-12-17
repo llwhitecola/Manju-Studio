@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   BrainCircuit,
   GitMerge,
@@ -7,6 +7,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Search,
   Sparkles,
   Square,
 } from "lucide-react";
@@ -24,6 +25,23 @@ import type {
 } from "@/lib/ipc/types";
 import { formatIsoTime } from "@/lib/utils";
 import { useAppStore } from "@/stores/useAppStore";
+import {
+  formatTaskType,
+  getChapterStatusMeta,
+  getJobStatusMeta,
+} from "@/features/tasks/jobPresentation";
+
+type ChapterFilter = "all" | "pending" | "completed" | "failed";
+
+function asRecordList(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"));
+}
+
+function readStr(obj: Record<string, unknown>, key: string): string {
+  const v = obj[key];
+  return typeof v === "string" ? v.trim() : "";
+}
 
 export function AnalysisDashboardPage() {
   const activeProject = useAppStore((s) => s.activeProject);
@@ -36,6 +54,11 @@ export function AnalysisDashboardPage() {
     useState<ChapterAnalysisDetailDto | null>(null);
   const [rawRuns, setRawRuns] = useState<AiRunRawOutputDto[]>([]);
   const [showRawRuns, setShowRawRuns] = useState(false);
+
+  const [chapterFilter, setChapterFilter] = useState<ChapterFilter>("all");
+  const [chapterQuery, setChapterQuery] = useState("");
+  const [rangeStart, setRangeStart] = useState("1");
+  const [rangeEnd, setRangeEnd] = useState("5");
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -58,9 +81,18 @@ export function AnalysisDashboardPage() {
   }
 
   useEffect(() => {
+    setSelectedChapterDetail(null);
+    setRawRuns([]);
+    setShowRawRuns(false);
+    setNotice(null);
+    setError(null);
+  }, [activeProject?.id]);
+
+  useEffect(() => {
     if (!activeProject) return;
     void refreshAll();
     let disposed = false;
+    let debounceTimer: number | null = null;
     const listeners: (() => void)[] = [];
     function saveListener(unlisten: () => void) {
       if (disposed) unlisten();
@@ -69,18 +101,24 @@ export function AnalysisDashboardPage() {
     void ipc.onAnalysisExecutionError(activeProject.id, setError).then(saveListener).catch(() => {});
     void ipc
       .onJobStatusChanged(() => {
-        if (!disposed) void refreshAll();
+        if (disposed) return;
+        if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+        debounceTimer = window.setTimeout(() => {
+          debounceTimer = null;
+          if (!disposed) void refreshAll();
+        }, 180);
       })
       .then(saveListener)
       .catch(() => {});
     return () => {
       disposed = true;
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       listeners.forEach((unlisten) => unlisten());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProject?.id]);
 
-  // Only poll while a job is actively running or pending
+  // Low-frequency fallback sync only while a job is actively running or pending
   const hasActiveJob = dashboard?.recentJobs.some(
     (j) => j.status === "running" || j.status === "pending"
   );
@@ -88,10 +126,40 @@ export function AnalysisDashboardPage() {
     if (!hasActiveJob) return;
     const poll = window.setInterval(() => {
       void refreshAll();
-    }, 3000);
+    }, 10000);
     return () => window.clearInterval(poll);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasActiveJob, activeProject?.id]);
+
+  const filteredChapters = useMemo(() => {
+    const q = chapterQuery.trim().toLowerCase();
+    return chapters.filter((ch) => {
+      if (chapterFilter === "pending" && ch.analysisStatus !== "pending" && ch.analysisStatus !== "running") {
+        return false;
+      }
+      if (chapterFilter === "completed" && ch.analysisStatus !== "completed") {
+        return false;
+      }
+      if (chapterFilter === "failed" && ch.analysisStatus !== "failed") {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        ch.title.toLowerCase().includes(q) ||
+        String(ch.chapterNumber).includes(q) ||
+        `第${ch.chapterNumber}章`.includes(q)
+      );
+    });
+  }, [chapters, chapterFilter, chapterQuery]);
+
+  const unanalyzedIds = useMemo(
+    () => chapters.filter((c) => c.analysisStatus !== "completed").map((c) => c.id),
+    [chapters]
+  );
+  const failedIds = useMemo(
+    () => chapters.filter((c) => c.analysisStatus === "failed").map((c) => c.id),
+    [chapters]
+  );
 
   if (!activeProject) {
     return (
@@ -120,6 +188,49 @@ export function AnalysisDashboardPage() {
     } finally {
       setBusyAction(null);
     }
+  }
+
+  async function handleStartSubset(
+    chapterIds: string[],
+    forceRerun: boolean,
+    busyKey: string,
+    emptyMsg: string
+  ) {
+    if (!activeProject) return;
+    if (chapterIds.length === 0) {
+      setNotice(emptyMsg);
+      return;
+    }
+    setBusyAction(busyKey);
+    setError(null);
+    setNotice(null);
+    try {
+      const job = await ipc.analysisStart(activeProject.id, chapterIds, forceRerun);
+      if (job) showJobState(job);
+      await refreshAll();
+    } catch (err) {
+      setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleStartRange() {
+    const startNo = Number.parseInt(rangeStart, 10);
+    const endNo = Number.parseInt(rangeEnd, 10);
+    if (!Number.isFinite(startNo) || !Number.isFinite(endNo) || startNo <= 0 || endNo < startNo) {
+      setError("请输入有效的起始章号与结束章号（例如 1 到 5）。");
+      return;
+    }
+    const targetIds = chapters
+      .filter((c) => c.chapterNumber >= startNo && c.chapterNumber <= endNo)
+      .map((c) => c.id);
+    await handleStartSubset(
+      targetIds,
+      false,
+      "range",
+      `第 ${startNo}～${endNo} 章范围内没有可分析的有效章节。`
+    );
   }
 
   async function handleRerunChapter(chapterId: string) {
@@ -215,6 +326,15 @@ export function AnalysisDashboardPage() {
   }
 
   const latestJob = dashboard?.recentJobs[0] ?? null;
+  const latestJobMeta = latestJob ? getJobStatusMeta(latestJob.status) : null;
+  const detailCharacters = selectedChapterDetail ? asRecordList(selectedChapterDetail.characters) : [];
+  const detailEvents = selectedChapterDetail ? asRecordList(selectedChapterDetail.events) : [];
+  const detailLocations = selectedChapterDetail ? asRecordList(selectedChapterDetail.locations) : [];
+  const detailForeshadowing = selectedChapterDetail
+    ? asRecordList(selectedChapterDetail.foreshadowing)
+    : [];
+  const detailWorldInfo = selectedChapterDetail ? asRecordList(selectedChapterDetail.worldInfo) : [];
+  const detailProps = selectedChapterDetail ? asRecordList(selectedChapterDetail.props) : [];
 
   return (
     <div className="space-y-6">
@@ -239,6 +359,41 @@ export function AnalysisDashboardPage() {
             )}
             开始全书逐章分析
           </Button>
+          {unanalyzedIds.length > 0 && unanalyzedIds.length < chapters.length && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busyAction !== null}
+              onClick={() =>
+                void handleStartSubset(
+                  unanalyzedIds,
+                  false,
+                  "incremental",
+                  "所有有效章节均已分析完成。"
+                )
+              }
+            >
+              {busyAction === "incremental" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              仅分析未完成 ({unanalyzedIds.length})
+            </Button>
+          )}
+          {failedIds.length > 0 && (
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={busyAction !== null}
+              onClick={() =>
+                void handleStartSubset(failedIds, true, "failed-rerun", "当前没有失败章节。")
+              }
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              重跑失败章节 ({failedIds.length})
+            </Button>
+          )}
           <Button
             size="sm"
             variant="secondary"
@@ -328,27 +483,86 @@ export function AnalysisDashboardPage() {
         </Card>
       </div>
 
+      {/* Range Trial Bar */}
+      {chapters.length > 0 && (
+        <Card>
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+            <div className="text-muted-foreground">
+              <span className="font-medium text-foreground">指定章节区间试跑：</span>
+              适合首次测试本地模型效果或长篇小说分批分析
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-muted-foreground">第</span>
+              <input
+                type="number"
+                min={1}
+                value={rangeStart}
+                onChange={(e) => setRangeStart(e.target.value)}
+                className="h-7 w-16 rounded-md border border-border bg-background px-2 text-xs"
+                aria-label="起始章号"
+              />
+              <span className="text-muted-foreground">至</span>
+              <input
+                type="number"
+                min={1}
+                value={rangeEnd}
+                onChange={(e) => setRangeEnd(e.target.value)}
+                className="h-7 w-16 rounded-md border border-border bg-background px-2 text-xs"
+                aria-label="结束章号"
+              />
+              <span className="text-muted-foreground">章</span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busyAction !== null}
+                onClick={() => void handleStartRange()}
+              >
+                {busyAction === "range" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" />
+                )}
+                分析该区间
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Active Job Control */}
-      {latestJob && (
+      {latestJob && latestJobMeta && (
         <Card className="border-primary/40">
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-3">
             <div>
               <CardTitle className="flex items-center gap-2 text-sm">
                 <BrainCircuit className="h-4 w-4 text-primary" />
-                最新持久化任务：{latestJob.taskType}
-                <Badge variant="outline">{latestJob.status}</Badge>
+                最新持久化任务：{formatTaskType(latestJob.taskType)}
+                <Badge variant={latestJobMeta.variant}>{latestJobMeta.label}</Badge>
               </CardTitle>
               <CardDescription>
-                {latestJob.currentStep ?? "—"}{latestJob.lastError ? ` · ${latestJob.lastError}` : ""} · 进度 {Math.round(latestJob.progress * 100)}%
+                {latestJob.currentStep ?? "—"}
+                {latestJob.lastError ? ` · ${latestJob.lastError}` : ""} · 进度{" "}
+                {Math.round(latestJob.progress * 100)}%
               </CardDescription>
             </div>
             <div className="flex items-center gap-1.5">
+              {latestJob.status === "unknown_outcome" && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setActivePage("tasks")}
+                >
+                  前往任务中心确认
+                </Button>
+              )}
               {latestJob.status === "running" && (
                 <Button
                   size="sm"
                   variant="outline"
                   disabled={busyAction !== null}
-                  onClick={() => void handleJobAction(() => ipc.jobPause(activeProject.id, latestJob.id))}
+                  onClick={() =>
+                    void handleJobAction(() => ipc.jobPause(activeProject.id, latestJob.id))
+                  }
                 >
                   <Pause className="h-3.5 w-3.5" />
                   暂停
@@ -358,7 +572,9 @@ export function AnalysisDashboardPage() {
                 <Button
                   size="sm"
                   disabled={busyAction !== null}
-                  onClick={() => void handleJobAction(() => ipc.jobResume(activeProject.id, latestJob.id))}
+                  onClick={() =>
+                    void handleJobAction(() => ipc.jobResume(activeProject.id, latestJob.id))
+                  }
                 >
                   <Play className="h-3.5 w-3.5" />
                   继续
@@ -369,7 +585,9 @@ export function AnalysisDashboardPage() {
                   size="sm"
                   variant="secondary"
                   disabled={busyAction !== null}
-                  onClick={() => void handleJobAction(() => ipc.jobRetry(activeProject.id, latestJob.id))}
+                  onClick={() =>
+                    void handleJobAction(() => ipc.jobRetry(activeProject.id, latestJob.id))
+                  }
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   {latestJob.status === "cancelled" ? "继续剩余章节" : "重试失败章节"}
@@ -382,7 +600,9 @@ export function AnalysisDashboardPage() {
                   size="sm"
                   variant="destructive"
                   disabled={busyAction !== null}
-                  onClick={() => void handleJobAction(() => ipc.jobCancel(activeProject.id, latestJob.id))}
+                  onClick={() =>
+                    void handleJobAction(() => ipc.jobCancel(activeProject.id, latestJob.id))
+                  }
                 >
                   <Square className="h-3.5 w-3.5" />
                   取消
@@ -393,7 +613,13 @@ export function AnalysisDashboardPage() {
           <CardContent>
             <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
               <div
-                className="h-full bg-primary transition-all"
+                className={`h-full transition-all duration-300 ${
+                  latestJob.status === "failed"
+                    ? "bg-destructive"
+                    : latestJob.status === "completed"
+                      ? "bg-emerald-500"
+                      : "bg-primary"
+                }`}
                 style={{ width: `${Math.round(latestJob.progress * 100)}%` }}
               />
             </div>
@@ -439,52 +665,89 @@ export function AnalysisDashboardPage() {
       {/* Chapter Analysis List + Detail */}
       <div className="grid gap-4 lg:grid-cols-12">
         <Card className="lg:col-span-6">
-          <CardHeader>
+          <CardHeader className="space-y-2.5">
             <CardTitle className="text-sm">逐章分析状态（支持单章重跑）</CardTitle>
+            {chapters.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[160px]">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                  <input
+                    type="text"
+                    value={chapterQuery}
+                    onChange={(e) => setChapterQuery(e.target.value)}
+                    placeholder="按章号或标题搜索..."
+                    className="h-7 w-full rounded-md border border-border bg-background pl-8 pr-2 text-xs"
+                  />
+                </div>
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      ["all", "全部"],
+                      ["pending", "待分析"],
+                      ["completed", "已完成"],
+                      ["failed", "失败"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <Button
+                      key={key}
+                      size="sm"
+                      variant={chapterFilter === key ? "default" : "outline"}
+                      className="h-7 px-2 text-[11px]"
+                      onClick={() => setChapterFilter(key)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
           </CardHeader>
           <CardContent>
             {chapters.length === 0 ? (
               <p className="py-8 text-center text-xs text-muted-foreground">
                 暂无已导入章节，请先导入小说。
               </p>
+            ) : filteredChapters.length === 0 ? (
+              <p className="py-8 text-center text-xs text-muted-foreground">
+                当前筛选条件下没有匹配的章节。
+              </p>
             ) : (
-              <div className="max-h-[380px] overflow-y-auto divide-y divide-border text-xs">
-                {chapters.map((ch) => (
-                  <div key={ch.id} className="flex items-center justify-between gap-2 py-2.5">
-                    <button
-                      type="button"
-                      onClick={() => void handleInspectChapter(ch.id)}
-                      className="min-w-0 flex-1 text-left hover:text-primary"
+              <div className="max-h-[420px] overflow-y-auto divide-y divide-border text-xs">
+                {filteredChapters.map((ch) => {
+                  const stMeta = getChapterStatusMeta(ch.analysisStatus);
+                  const isSelected = selectedChapterDetail?.chapterId === ch.id;
+                  return (
+                    <div
+                      key={ch.id}
+                      className={`flex items-center justify-between gap-2 py-2.5 px-1.5 rounded ${
+                        isSelected ? "bg-accent/40" : ""
+                      }`}
                     >
-                      <div className="truncate font-medium">
-                        {ch.chapterNumber}. {ch.title}
+                      <button
+                        type="button"
+                        onClick={() => void handleInspectChapter(ch.id)}
+                        className="min-w-0 flex-1 text-left hover:text-primary"
+                      >
+                        <div className="truncate font-medium">
+                          {ch.chapterNumber}. {ch.title}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">{ch.wordCount} 字</div>
+                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Badge variant={stMeta.variant}>{stMeta.label}</Badge>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busyAction !== null}
+                          onClick={() => void handleRerunChapter(ch.id)}
+                          title="单章重新分析（不覆盖已确认圣经）"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                        </Button>
                       </div>
-                      <div className="text-[11px] text-muted-foreground">{ch.wordCount} 字</div>
-                    </button>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <Badge
-                        variant={
-                          ch.analysisStatus === "completed"
-                            ? "success"
-                            : ch.analysisStatus === "failed"
-                              ? "destructive"
-                              : "secondary"
-                        }
-                      >
-                        {ch.analysisStatus}
-                      </Badge>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busyAction !== null}
-                        onClick={() => void handleRerunChapter(ch.id)}
-                        title="单章重新分析（不覆盖已确认圣经）"
-                      >
-                        <RefreshCw className="h-3 w-3" />
-                      </Button>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </CardContent>
@@ -493,7 +756,7 @@ export function AnalysisDashboardPage() {
         <Card className="lg:col-span-6">
           <CardHeader>
             <CardTitle className="text-sm">章节分析详情</CardTitle>
-            <CardDescription>点击左侧任意章节查看摘要与结构化提取结果</CardDescription>
+            <CardDescription>点击左侧任意已分析章节查看摘要与结构化提取结果</CardDescription>
           </CardHeader>
           <CardContent className="text-xs">
             {!selectedChapterDetail ? (
@@ -501,17 +764,128 @@ export function AnalysisDashboardPage() {
                 尚未选择已分析的章节。
               </div>
             ) : (
-              <div className="space-y-3">
+              <div className="max-h-[420px] overflow-y-auto space-y-3 pr-1">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold">
                     第 {selectedChapterDetail.chapterNumber} 章：{selectedChapterDetail.chapterTitle}
                   </span>
                   <Badge variant="outline">v{selectedChapterDetail.analysisVersion}</Badge>
                 </div>
-                <div className="rounded bg-background/60 p-3 leading-relaxed">
-                  {selectedChapterDetail.summary}
+                <div className="rounded bg-background/60 p-3 leading-relaxed whitespace-pre-wrap">
+                  {selectedChapterDetail.summary || "（无摘要）"}
                 </div>
-                <div className="text-[11px] text-muted-foreground font-mono">
+
+                {detailEvents.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="font-semibold text-foreground">
+                      核心事件（{detailEvents.length}）
+                    </div>
+                    <div className="space-y-1">
+                      {detailEvents.map((ev, i) => (
+                        <div key={i} className="rounded border border-border/60 bg-background/40 px-2.5 py-1.5">
+                          <div className="font-medium">
+                            {readStr(ev, "title") || `事件 ${i + 1}`}
+                            {readStr(ev, "story_time") && (
+                              <span className="ml-2 text-[11px] font-normal text-muted-foreground">
+                                [{readStr(ev, "story_time")}]
+                              </span>
+                            )}
+                          </div>
+                          {readStr(ev, "description") && (
+                            <p className="mt-0.5 text-muted-foreground">
+                              {readStr(ev, "description")}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {detailCharacters.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="font-semibold text-foreground">
+                      出场人物（{detailCharacters.length}）
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {detailCharacters.map((ch, i) => {
+                        const name = readStr(ch, "name") || `人物 ${i + 1}`;
+                        const identity = readStr(ch, "identity");
+                        const status = readStr(ch, "current_status");
+                        return (
+                          <div
+                            key={i}
+                            className="rounded border border-border/60 bg-background/40 px-2 py-1 text-[11px]"
+                          >
+                            <span className="font-medium text-foreground">{name}</span>
+                            {identity && (
+                              <span className="ml-1 text-muted-foreground">· {identity}</span>
+                            )}
+                            {status && (
+                              <span className="ml-1 text-emerald-300/90">({status})</span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {detailForeshadowing.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="font-semibold text-foreground">
+                      伏笔线索（{detailForeshadowing.length}）
+                    </div>
+                    <div className="space-y-1">
+                      {detailForeshadowing.map((fs, i) => (
+                        <div key={i} className="rounded border border-amber-500/30 bg-amber-500/5 px-2.5 py-1.5">
+                          <span className="font-medium">{readStr(fs, "title") || `伏笔 ${i + 1}`}</span>
+                          {readStr(fs, "description") && (
+                            <p className="mt-0.5 text-muted-foreground">
+                              {readStr(fs, "description")}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(detailLocations.length > 0 || detailProps.length > 0 || detailWorldInfo.length > 0) && (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {detailLocations.length > 0 && (
+                      <div className="rounded border border-border/60 bg-background/40 p-2">
+                        <div className="font-medium mb-1">场景地点（{detailLocations.length}）</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {detailLocations.map((l) => readStr(l, "name")).filter(Boolean).join("、")}
+                        </div>
+                      </div>
+                    )}
+                    {detailProps.length > 0 && (
+                      <div className="rounded border border-border/60 bg-background/40 p-2">
+                        <div className="font-medium mb-1">关键道具（{detailProps.length}）</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {detailProps.map((p) => readStr(p, "name")).filter(Boolean).join("、")}
+                        </div>
+                      </div>
+                    )}
+                    {detailWorldInfo.length > 0 && (
+                      <div className="rounded border border-border/60 bg-background/40 p-2 sm:col-span-2">
+                        <div className="font-medium mb-1">世界观规则（{detailWorldInfo.length}）</div>
+                        <div className="space-y-0.5 text-[11px] text-muted-foreground">
+                          {detailWorldInfo.map((w, i) => (
+                            <div key={i}>
+                              <span className="text-foreground">{readStr(w, "title")}</span>
+                              {readStr(w, "description") ? `：${readStr(w, "description")}` : ""}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="text-[11px] text-muted-foreground font-mono pt-1">
                   模型：{selectedChapterDetail.modelId ?? "—"} · 更新于{" "}
                   {formatIsoTime(selectedChapterDetail.updatedAt)}
                 </div>

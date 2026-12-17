@@ -473,3 +473,143 @@ async fn test_provider_down_records_failure_reason_and_recovers_on_retry() {
 
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn test_progress_callbacks_and_chunk_boundary_pause_resume() {
+    let call_count = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let base_url = spawn_counting_ollama(call_count.clone(), release.clone()).await;
+
+    let temp = TempDir::new().unwrap();
+    let core = Arc::new(
+        ManjuCore::initialize(temp.path().to_path_buf())
+            .await
+            .unwrap(),
+    );
+    core.set_privacy_mode(PrivacyMode::LocalOnly).await.unwrap();
+
+    // Small context_length (4096 -> max_chunk_chars = 2457) so a ~4500-char chapter splits into 2 chunks
+    let _profile = core
+        .upsert_model_profile(UpsertModelProfileInput {
+            id: None,
+            name: "Chunk Pause Ollama".to_string(),
+            provider_type: ProviderType::Ollama,
+            base_url,
+            api_path: Some("/api/chat".to_string()),
+            model_name: "qwen3.5:4b".to_string(),
+            api_key: None,
+            clear_api_key: false,
+            context_length: 4096,
+            max_output_tokens: 1024,
+            temperature: 0.1,
+            timeout_secs: 30,
+            max_concurrency: 1,
+            is_default: true,
+            enabled: true,
+        })
+        .await
+        .unwrap();
+
+    let proj = core
+        .create_project(CreateProjectInput {
+            name: "长章分块暂停测试".to_string(),
+            description: String::new(),
+            source_title: "长章测试".to_string(),
+            adaptation_type: None,
+            target_episode_duration: Some(120),
+            fidelity_level: None,
+            narrative_style: None,
+            pacing: None,
+        })
+        .await
+        .unwrap();
+
+    // Build a single long chapter with multiple paragraphs (~5000 chars > 2457 -> 3 chunks)
+    let para =
+        "林渊沿着青石台阶缓步登顶，山雾在剑鞘周围翻涌，远处的钟声回荡在云海之间。".repeat(50);
+    let long_novel = format!("第一章 漫长试炼\n{para}\n\n{para}\n\n{para}\n");
+    let txt_path = temp.path().join("long_chapter.txt");
+    std::fs::write(&txt_path, long_novel).unwrap();
+
+    let prev = core
+        .preview_novel_import(
+            ImportPreviewRequest {
+                project_id: proj.id.clone(),
+                file_path: txt_path.to_string_lossy().to_string(),
+                encoding_override: None,
+                custom_chapter_regex: None,
+            },
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    core.commit_novel_import(
+        ImportCommitRequest {
+            project_id: proj.id.clone(),
+            preview_id: prev.preview_id,
+            chapter_overrides: None,
+        },
+        CancellationToken::new(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    let job = core
+        .enqueue_novel_analysis_job(&proj.id, None, false)
+        .await
+        .unwrap();
+    let execution = core
+        .start_analysis_execution(&proj.id, &job.id, false, None)
+        .await
+        .unwrap();
+
+    let progress_events = Arc::new(AtomicUsize::new(0));
+    let events_clone = progress_events.clone();
+    let core_bg = core.clone();
+    let handle = tokio::spawn(async move {
+        core_bg
+            .execute_analysis_job_with_progress(execution, move |_| {
+                events_clone.fetch_add(1, Ordering::SeqCst);
+            })
+            .await
+            .unwrap()
+    });
+
+    // Wait until chunk 1 reaches Ollama
+    for _ in 0..100 {
+        if call_count.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(call_count.load(Ordering::SeqCst), 1);
+
+    // Issue pause while chunk 1 is in flight, then let chunk 1 finish
+    core.pause_job(&proj.id, &job.id).await.unwrap();
+    release.add_permits(1);
+
+    let paused_job = handle.await.unwrap();
+    assert_eq!(paused_job.status, "paused");
+    assert_eq!(
+        call_count.load(Ordering::SeqCst),
+        1,
+        "chunk 2 must NOT be dispatched after pause is requested during chunk 1"
+    );
+    assert!(
+        progress_events.load(Ordering::SeqCst) >= 3,
+        "live progress callback must fire for claim, chunk progress, interrupt, and finalize"
+    );
+
+    // Step must be cleanly reverted to pending (NOT unknown_outcome) so resume works cleanly
+    let steps = core.list_job_steps(&proj.id, &job.id).await.unwrap();
+    assert_eq!(steps[0].status, "pending");
+
+    // Resume and let all chunks complete
+    release.add_permits(4);
+    let completed = core.run_analysis_job(&proj.id, &job.id).await.unwrap();
+    assert_eq!(completed.status, "completed");
+
+    core.shutdown().await;
+}

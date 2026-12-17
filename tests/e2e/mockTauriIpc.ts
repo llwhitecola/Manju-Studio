@@ -562,7 +562,7 @@ export async function installMockTauriIpc(page: Page, options: MockIpcOptions = 
         }
         case "app_bootstrap":
           return {
-            appVersion: "1.0.5",
+            appVersion: "1.0.6",
             dataRoot: "D:\\ManjuStudio",
             appDbPath: "D:\\ManjuStudio\\Config\\app.db",
             logsDir: "D:\\ManjuStudio\\Logs",
