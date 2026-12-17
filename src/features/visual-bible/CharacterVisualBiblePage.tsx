@@ -5,10 +5,12 @@ import {
   Download,
   Image as ImageIcon,
   Layers,
+  Loader2,
   Lock,
   Palette,
   RefreshCw,
   Search,
+  Sparkles,
   User,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -143,6 +145,46 @@ export function CharacterVisualBiblePage() {
     );
   }
 
+  async function handleBatchAiExtract() {
+    if (!activeProject || selectedIds.length === 0) return;
+    setBatchBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      let okCount = 0;
+      for (const cid of selectedIds) {
+        await ipc.visualProfileAiExtract(activeProject.id, cid);
+        okCount += 1;
+      }
+      setNotice(
+        `已完成 ${okCount} 个人物的 AI 视觉文字提取（已锁定/已确认档案未覆盖，仅记录修订建议）`
+      );
+      setSelectedIds([]);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  async function handleSingleAiExtract(characterId: string) {
+    if (!activeProject) return;
+    setBatchBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await ipc.visualProfileAiExtract(activeProject.id, characterId);
+      setNotice("AI 视觉文字提取完成（若档案已锁定/已确认，建议已保存在「历史版本」中供审核）");
+      await loadCharacterDetail(characterId);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
   async function handleBatchApprove() {
     if (!activeProject || selectedIds.length === 0) return;
     setBatchBusy(true);
@@ -214,8 +256,21 @@ export function CharacterVisualBiblePage() {
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {(
+            <div className="flex flex-wrap gap-1.5">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={batchBusy}
+                onClick={() => void handleSingleAiExtract(activeChar.characterId)}
+              >
+                {batchBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                AI 提取视觉信息
+              </Button>
+              {(
               [
                 ["profile", "基础视觉"],
                 ["looks", `造型管理 (${looks.length})`],
@@ -329,10 +384,20 @@ export function CharacterVisualBiblePage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {selectedIds.length > 0 && (
-            <Button size="sm" variant="secondary" disabled={batchBusy} onClick={() => void handleBatchApprove()}>
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              批量确认 ({selectedIds.length})
-            </Button>
+            <>
+              <Button size="sm" disabled={batchBusy} onClick={() => void handleBatchAiExtract()}>
+                {batchBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                批量 AI 提取 ({selectedIds.length})
+              </Button>
+              <Button size="sm" variant="secondary" disabled={batchBusy} onClick={() => void handleBatchApprove()}>
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                批量确认 ({selectedIds.length})
+              </Button>
+            </>
           )}
           <Button size="sm" variant="secondary" disabled={batchBusy} onClick={() => void handleBatchExport("zip")}>
             <Download className="h-3.5 w-3.5" />

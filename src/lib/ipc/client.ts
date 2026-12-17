@@ -1038,6 +1038,16 @@ export const ipc = {
   }): Promise<VisualExportResultDto> =>
     callCommand("visual_pack_export", { request }, VisualExportResultDtoSchema),
 
+  visualProfileAiExtract: (
+    projectId: string,
+    characterId: string
+  ): Promise<CharacterVisualProfileDto> =>
+    callCommand(
+      "visual_profile_ai_extract",
+      { projectId, characterId },
+      CharacterVisualProfileDtoSchema
+    ),
+
   onProjectChanged: (handler: (payload: { action: string; projectId: string }) => void): Promise<UnlistenFn> =>
     listen<{ action: string; projectId: string }>("project:changed", (event) => {
       handler(event.payload);

@@ -282,3 +282,16 @@ pub async fn visual_pack_export(
         .await
         .map_err(|e| e.to_dto())
 }
+
+#[tauri::command]
+pub async fn visual_profile_ai_extract(
+    state: State<'_, AppState>,
+    project_id: String,
+    character_id: String,
+) -> Result<CharacterVisualProfileDto, AppErrorDto> {
+    state
+        .core
+        .extract_character_visual_with_ai(&project_id, &character_id)
+        .await
+        .map_err(|e| e.to_dto())
+}

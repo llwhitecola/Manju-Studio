@@ -2,6 +2,7 @@ export type BadgeTone = "default" | "secondary" | "destructive" | "outline" | "s
 
 const TASK_TYPE_LABELS: Record<string, string> = {
   novel_analysis: "逐章小说分析",
+  character_visual_extraction: "人物视觉信息提取",
   book_synthesis: "全书综合分析",
   adaptation_plan: "影视改编规划",
   script_generation: "分集剧本生成",

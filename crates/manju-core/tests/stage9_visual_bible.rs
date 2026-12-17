@@ -525,3 +525,158 @@ async fn test_stage9_visual_bible_profiles_looks_assets_revisions_export_and_bac
     restore_core.shutdown().await;
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn test_stage9_ai_visual_extraction_respects_lock_and_records_evidence() {
+    use manju_core::{PrivacyMode, ProviderType, UpsertModelProfileInput};
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0_u8; 32768];
+                let _ = socket.read(&mut buf).await;
+                let body = json!({
+                    "message": {
+                        "content": json!({
+                            "apparent_age": "19岁",
+                            "gender_expression": "清冷少年",
+                            "height": "182cm",
+                            "body_type": "清瘦挺拔",
+                            "face_shape": "俊朗立体",
+                            "skin_tone": "冷白",
+                            "eye_shape": "凤眼",
+                            "pupil_color": "深棕色",
+                            "hair_style": "束发长马尾",
+                            "hair_color": "墨黑",
+                            "hair_length": "及肩",
+                            "scars_or_marks": "左眉旧疤",
+                            "primary_color_name": "玄青",
+                            "visual_style": "国风漫剧",
+                            "visual_description": "墨黑束发的清瘦剑修少年，左眉有浅色旧疤。",
+                            "fixed_traits": ["墨黑长发", "深棕色瞳孔", "左眉旧疤"],
+                            "variable_traits": ["青云外门弟子服"],
+                            "evidence": [
+                                {"field": "hair_color", "value": "墨黑", "source": "novel_explicit", "quote": "黑发瘦高"},
+                                {"field": "height", "value": "182cm", "source": "ai_inferred", "quote": ""}
+                            ]
+                        }).to_string()
+                    },
+                    "done": true,
+                    "prompt_eval_count": 120,
+                    "eval_count": 90
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+
+    let temp = TempDir::new().unwrap();
+    let core = ManjuCore::initialize(temp.path().to_path_buf())
+        .await
+        .unwrap();
+    core.set_privacy_mode(PrivacyMode::LocalOnly).await.unwrap();
+    core.upsert_model_profile(UpsertModelProfileInput {
+        id: None,
+        name: "Mock Visual Ollama".to_string(),
+        provider_type: ProviderType::Ollama,
+        base_url: format!("http://127.0.0.1:{port}"),
+        api_path: Some("/api/chat".to_string()),
+        model_name: "qwen3.5:4b".to_string(),
+        api_key: None,
+        clear_api_key: false,
+        context_length: 8192,
+        max_output_tokens: 1024,
+        temperature: 0.2,
+        timeout_secs: 30,
+        max_concurrency: 1,
+        is_default: true,
+        enabled: true,
+    })
+    .await
+    .unwrap();
+
+    let proj = core
+        .create_project(CreateProjectInput {
+            name: "AI视觉提取测试".to_string(),
+            description: String::new(),
+            source_title: "视觉提取".to_string(),
+            adaptation_type: None,
+            target_episode_duration: Some(120),
+            fidelity_level: None,
+            narrative_style: None,
+            pacing: None,
+        })
+        .await
+        .unwrap();
+    let ch = core
+        .upsert_character(UpsertCharacterInput {
+            id: None,
+            project_id: proj.id.clone(),
+            name: "林渊".to_string(),
+            aliases: vec![],
+            gender: Some("男".to_string()),
+            age: Some("18".to_string()),
+            identity: Some("外门弟子".to_string()),
+            description: String::new(),
+            personality: "冷静".to_string(),
+            appearance: "黑发瘦高，左眉有旧疤".to_string(),
+            background: String::new(),
+            motivation: String::new(),
+            goal: String::new(),
+            abilities: String::new(),
+            growth_arc: String::new(),
+            current_status: String::new(),
+            approval_status: None,
+        })
+        .await
+        .unwrap();
+
+    // 1. First AI extraction populates pending profile with novel_explicit & ai_inferred evidence
+    let extracted = core
+        .extract_character_visual_with_ai(&proj.id, &ch.id)
+        .await
+        .unwrap();
+    assert_eq!(extracted.approval_status, "pending");
+    assert_eq!(extracted.hair.color, "墨黑");
+    assert_eq!(extracted.evidence.len(), 2);
+    assert_eq!(extracted.evidence[0].source, "novel_explicit");
+    assert_eq!(extracted.evidence[1].source, "ai_inferred");
+
+    // 2. Lock profile -> subsequent AI extraction MUST NOT overwrite locked values
+    core.approve_character_visual_profile(&proj.id, &ch.id, "approved")
+        .await
+        .unwrap();
+    core.set_character_visual_profile_lock(&proj.id, &ch.id, true, None)
+        .await
+        .unwrap();
+    let after_locked_ai = core
+        .extract_character_visual_with_ai(&proj.id, &ch.id)
+        .await
+        .unwrap();
+    assert!(after_locked_ai.is_locked);
+    assert_eq!(after_locked_ai.approval_status, "approved");
+
+    let revs = core
+        .list_character_visual_revisions(&proj.id, &ch.id)
+        .await
+        .unwrap();
+    assert!(
+        revs.iter()
+            .any(|r| r.change_source == "ai_extract" && r.approval_status == "conflict"),
+        "AI extraction on locked profile must record conflict suggestion revision without overwriting"
+    );
+
+    core.shutdown().await;
+}

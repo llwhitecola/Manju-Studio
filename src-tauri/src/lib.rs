@@ -116,6 +116,7 @@ pub fn run() {
             visual_bible_cmds::visual_revision_restore,
             visual_bible_cmds::visual_prompt_compose,
             visual_bible_cmds::visual_pack_export,
+            visual_bible_cmds::visual_profile_ai_extract,
             adaptation_cmds::adaptation_plan_generate,
             adaptation_cmds::adaptation_plan_list,
             adaptation_cmds::adaptation_plan_update,
