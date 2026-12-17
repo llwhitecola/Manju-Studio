@@ -39,6 +39,18 @@ fn backup_entry_limit(name: &str) -> ManjuResult<u64> {
         {
             Ok(MAX_BACKUP_ENTRY_BYTES)
         }
+        _ if name
+            .strip_prefix("bible/visual/characters/")
+            .is_some_and(|rest| {
+                !rest.is_empty()
+                    && !rest.contains(['\\', ':'])
+                    && rest.split('/').all(|seg| {
+                        !seg.is_empty() && seg != "." && seg != ".." && !seg.ends_with(['.', ' '])
+                    })
+            }) =>
+        {
+            Ok(MAX_BACKUP_ENTRY_BYTES)
+        }
         _ => Err(ManjuError::Security(format!("备份包含非法路径：{name}"))),
     }
 }
@@ -198,6 +210,11 @@ impl ManjuCore {
             sqlx::query_scalar("SELECT DISTINCT stored_rel_path FROM source_documents")
                 .fetch_all(&mut snapshot)
                 .await?;
+        let visual_assets: Vec<String> =
+            sqlx::query_scalar("SELECT DISTINCT relative_path FROM character_visual_assets")
+                .fetch_all(&mut snapshot)
+                .await
+                .unwrap_or_default();
         snapshot.close().await?;
 
         // 2. Zip snapshot DB + source/ files + manifest.json (strictly NO secrets!)
@@ -251,6 +268,18 @@ impl ManjuCore {
                         return Err(ManjuError::Import(format!("无法读取归档原著：{name}")));
                     }
                     add_file(&name, &path)?;
+                }
+
+                for rel in visual_assets {
+                    let norm = rel.replace('\\', "/");
+                    backup_entry_limit(&norm)?;
+                    let path = project_root.join(&norm);
+                    if is_symlink_or_reparse_point(&path) || !path.is_file() {
+                        return Err(ManjuError::Import(format!(
+                            "无法读取人物视觉参考图片：{norm}"
+                        )));
+                    }
+                    add_file(&norm, &path)?;
                 }
 
                 let manifest = BackupManifest {
@@ -355,6 +384,9 @@ impl ManjuCore {
                         ManjuError::Import(format!("无法打开备份文件 {rel_path}：{e}"))
                     })?;
                     let out_file = target_root_clone.join(rel_path);
+                    if let Some(parent) = out_file.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
                     let output = File::options()
                         .write(true)
                         .create_new(true)
@@ -383,6 +415,22 @@ impl ManjuCore {
             return Err(ManjuError::Import(format!(
                 "恢复的 project.db 完整性校验失败: {integrity}"
             )));
+        }
+
+        // Verify all referenced character visual assets exist on disk (no silent missing images)
+        let restored_assets: Vec<String> =
+            sqlx::query_scalar("SELECT DISTINCT relative_path FROM character_visual_assets")
+                .fetch_all(&pool)
+                .await
+                .unwrap_or_default();
+        for rel in restored_assets {
+            let norm = rel.replace('\\', "/");
+            if backup_entry_limit(&norm).is_err() || !target_root.join(&norm).is_file() {
+                pool.close().await;
+                return Err(ManjuError::Import(format!(
+                    "恢复的人物视觉参考图片缺失或路径非法：{norm}"
+                )));
+            }
         }
 
         let orig_id: String = sqlx::query_scalar("SELECT id FROM projects LIMIT 1")

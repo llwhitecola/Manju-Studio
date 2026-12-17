@@ -12,6 +12,7 @@ pub mod review;
 pub mod script;
 pub mod security;
 pub mod service;
+pub mod visual_bible;
 
 pub use adaptation::types::*;
 pub use analysis::types::*;
@@ -25,3 +26,4 @@ pub use providers::types::*;
 pub use review::{ReviewIssueDto, ReviewResultDto, ReviewTargetDto, RunReviewInput};
 pub use script::types::*;
 pub use service::ManjuCore;
+pub use visual_bible::types::*;
