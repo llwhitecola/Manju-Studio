@@ -634,6 +634,25 @@ export const ipc = {
     }
   },
 
+  bibleEntityDelete: async (
+    projectId: string,
+    entityType: string,
+    entityId: string
+  ): Promise<void> => {
+    try {
+      await invoke("bible_entity_delete", { projectId, entityType, entityId });
+    } catch (err) {
+      throw normalizeIpcError(err);
+    }
+  },
+
+  biblePurgeRejected: (projectId: string, entityType?: string | null): Promise<number> =>
+    callCommand(
+      "bible_purge_rejected",
+      { projectId, entityType: entityType ?? null },
+      z.number()
+    ),
+
   bibleEvidenceList: (
     projectId: string,
     targetType: string,

@@ -168,6 +168,33 @@ pub async fn bible_entity_set_approval(
 }
 
 #[tauri::command]
+pub async fn bible_entity_delete(
+    state: State<'_, AppState>,
+    project_id: String,
+    entity_type: String,
+    entity_id: String,
+) -> Result<(), AppErrorDto> {
+    state
+        .core
+        .delete_bible_entity(&project_id, &entity_type, &entity_id)
+        .await
+        .map_err(|e| e.to_dto())
+}
+
+#[tauri::command]
+pub async fn bible_purge_rejected(
+    state: State<'_, AppState>,
+    project_id: String,
+    entity_type: Option<String>,
+) -> Result<u64, AppErrorDto> {
+    state
+        .core
+        .purge_rejected_bible_entities(&project_id, entity_type.as_deref())
+        .await
+        .map_err(|e| e.to_dto())
+}
+
+#[tauri::command]
 pub async fn bible_evidence_list(
     state: State<'_, AppState>,
     project_id: String,

@@ -5,6 +5,7 @@ import {
   CheckCheck,
   Clock,
   ExternalLink,
+  Filter,
   Globe,
   Network,
   Palette,
@@ -13,6 +14,7 @@ import {
   Save,
   Search,
   Sparkles,
+  Trash2,
   Users,
   X,
 } from "lucide-react";
@@ -20,6 +22,17 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Textarea } from "@/components/ui/input";
+import {
+  TIER_META,
+  buildCharacterRelationDegree,
+  classifyCharacterTier,
+  classifyFactionTier,
+  classifyForeshadowingTier,
+  classifyTimelineTier,
+  classifyWorldRuleTier,
+  tierSortRank,
+  type ImportanceTier,
+} from "@/features/bible/importance";
 import { RelationshipSvgGraph } from "@/features/bible/RelationshipSvgGraph";
 import { ipc, IpcError } from "@/lib/ipc/client";
 import {
@@ -144,9 +157,10 @@ export function StoryBiblePage() {
   const [timeline, setTimeline] = useState<TimelineEventDto[]>([]);
   const [foreshadowing, setForeshadowing] = useState<ForeshadowingDto[]>([]);
 
-  // Global search & approval filter
+  // Global search, approval & importance tier filter
   const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | ApprovalStatus>("all");
+  const [statusFilter, setStatusFilter] = useState<"active" | ApprovalStatus>("active");
+  const [tierFilter, setTierFilter] = useState<"all" | "important" | "minor">("all");
 
   // Relationship graph interactive state
   const [graphSelectedCharId, setGraphSelectedCharId] = useState<string | null>(null);
@@ -209,8 +223,14 @@ export function StoryBiblePage() {
     const approved = allStatuses.filter((s) => s === "approved").length;
     const pending = allStatuses.filter((s) => s === "pending").length;
     const conflict = allStatuses.filter((s) => s === "conflict").length;
-    return { total: allStatuses.length, approved, pending, conflict };
+    const rejected = allStatuses.filter((s) => s === "rejected").length;
+    return { total: allStatuses.length, approved, pending, conflict, rejected };
   }, [characters, relationships, worldRules, factions, timeline, foreshadowing]);
+
+  const relationDegreeMap = useMemo(
+    () => buildCharacterRelationDegree(relationships),
+    [relationships]
+  );
 
   const q = searchQuery.trim().toLowerCase();
   const parsedChapterSlice = useMemo(() => {
@@ -219,24 +239,48 @@ export function StoryBiblePage() {
   }, [chapterSlice]);
 
   const matchesApproval = (status: ApprovalStatus) =>
-    statusFilter === "all" ? true : status === statusFilter;
+    statusFilter === "active" ? status !== "rejected" : status === statusFilter;
+
+  const matchesTier = (tier: ImportanceTier) => {
+    if (tierFilter === "all") return true;
+    if (tierFilter === "important") return tier !== "minor";
+    return tier === "minor";
+  };
+
+  const characterTiers = useMemo(() => {
+    const map = new Map<string, ImportanceTier>();
+    for (const c of characters) {
+      map.set(c.id, classifyCharacterTier(c, relationDegreeMap.get(c.id) ?? 0));
+    }
+    return map;
+  }, [characters, relationDegreeMap]);
 
   const filteredCharacters = useMemo(
     () =>
-      characters.filter((c) => {
-        if (!matchesApproval(c.approvalStatus)) return false;
-        if (!q) return true;
-        return (
-          c.name.toLowerCase().includes(q) ||
-          c.aliases.some((a) => a.toLowerCase().includes(q)) ||
-          (c.identity ?? "").toLowerCase().includes(q) ||
-          c.personality.toLowerCase().includes(q) ||
-          c.appearance.toLowerCase().includes(q) ||
-          c.description.toLowerCase().includes(q)
-        );
-      }),
+      characters
+        .filter((c) => {
+          if (!matchesApproval(c.approvalStatus)) return false;
+          const tier = characterTiers.get(c.id) ?? "supporting";
+          if (!matchesTier(tier)) return false;
+          if (!q) return true;
+          return (
+            c.name.toLowerCase().includes(q) ||
+            c.aliases.some((a) => a.toLowerCase().includes(q)) ||
+            (c.identity ?? "").toLowerCase().includes(q) ||
+            c.personality.toLowerCase().includes(q) ||
+            c.appearance.toLowerCase().includes(q) ||
+            c.description.toLowerCase().includes(q)
+          );
+        })
+        .sort((a, b) => {
+          const rankDiff =
+            tierSortRank(characterTiers.get(a.id) ?? "supporting") -
+            tierSortRank(characterTiers.get(b.id) ?? "supporting");
+          if (rankDiff !== 0) return rankDiff;
+          return (relationDegreeMap.get(b.id) ?? 0) - (relationDegreeMap.get(a.id) ?? 0);
+        }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [characters, q, statusFilter]
+    [characters, characterTiers, relationDegreeMap, q, statusFilter, tierFilter]
   );
 
   const filteredRelationships = useMemo(
@@ -268,35 +312,47 @@ export function StoryBiblePage() {
 
   const filteredWorldRules = useMemo(
     () =>
-      worldRules.filter((w) => {
-        if (!matchesApproval(w.approvalStatus)) return false;
-        if (!q) return true;
-        return (
-          w.title.toLowerCase().includes(q) ||
-          w.category.toLowerCase().includes(q) ||
-          w.description.toLowerCase().includes(q) ||
-          w.limitations.toLowerCase().includes(q)
-        );
-      }),
+      worldRules
+        .filter((w) => {
+          if (!matchesApproval(w.approvalStatus)) return false;
+          if (!matchesTier(classifyWorldRuleTier(w))) return false;
+          if (!q) return true;
+          return (
+            w.title.toLowerCase().includes(q) ||
+            w.category.toLowerCase().includes(q) ||
+            w.description.toLowerCase().includes(q) ||
+            w.limitations.toLowerCase().includes(q)
+          );
+        })
+        .sort(
+          (a, b) =>
+            tierSortRank(classifyWorldRuleTier(a)) - tierSortRank(classifyWorldRuleTier(b))
+        ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [worldRules, q, statusFilter]
+    [worldRules, q, statusFilter, tierFilter]
   );
 
   const filteredFactions = useMemo(
     () =>
-      factions.filter((f) => {
-        if (!matchesApproval(f.approvalStatus)) return false;
-        if (!q) return true;
-        return f.name.toLowerCase().includes(q) || f.description.toLowerCase().includes(q);
-      }),
+      factions
+        .filter((f) => {
+          if (!matchesApproval(f.approvalStatus)) return false;
+          if (!matchesTier(classifyFactionTier(f))) return false;
+          if (!q) return true;
+          return f.name.toLowerCase().includes(q) || f.description.toLowerCase().includes(q);
+        })
+        .sort(
+          (a, b) => tierSortRank(classifyFactionTier(a)) - tierSortRank(classifyFactionTier(b))
+        ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [factions, q, statusFilter]
+    [factions, q, statusFilter, tierFilter]
   );
 
   const filteredTimeline = useMemo(
     () =>
       timeline.filter((ev) => {
         if (!matchesApproval(ev.approvalStatus)) return false;
+        if (!matchesTier(classifyTimelineTier(ev))) return false;
         if (!q) return true;
         return (
           ev.title.toLowerCase().includes(q) ||
@@ -305,23 +361,65 @@ export function StoryBiblePage() {
         );
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [timeline, q, statusFilter]
+    [timeline, q, statusFilter, tierFilter]
   );
 
   const filteredForeshadowing = useMemo(
     () =>
-      foreshadowing.filter((fs) => {
-        if (!matchesApproval(fs.approvalStatus)) return false;
-        if (!q) return true;
-        return (
-          fs.title.toLowerCase().includes(q) ||
-          fs.description.toLowerCase().includes(q) ||
-          getForeshadowingMeta(fs.status).label.includes(q)
-        );
-      }),
+      foreshadowing
+        .filter((fs) => {
+          if (!matchesApproval(fs.approvalStatus)) return false;
+          if (!matchesTier(classifyForeshadowingTier(fs))) return false;
+          if (!q) return true;
+          return (
+            fs.title.toLowerCase().includes(q) ||
+            fs.description.toLowerCase().includes(q) ||
+            getForeshadowingMeta(fs.status).label.includes(q)
+          );
+        })
+        .sort(
+          (a, b) =>
+            tierSortRank(classifyForeshadowingTier(a)) -
+            tierSortRank(classifyForeshadowingTier(b))
+        ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [foreshadowing, q, statusFilter]
+    [foreshadowing, q, statusFilter, tierFilter]
   );
+
+  const activeTabMinorItems = useMemo(() => {
+    const list: Array<{ entityType: string; id: string }> = [];
+    if (tab === "characters") {
+      characters
+        .filter(
+          (c) => c.approvalStatus !== "rejected" && characterTiers.get(c.id) === "minor"
+        )
+        .forEach((c) => list.push({ entityType: "character", id: c.id }));
+    } else if (tab === "world") {
+      worldRules
+        .filter(
+          (w) => w.approvalStatus !== "rejected" && classifyWorldRuleTier(w) === "minor"
+        )
+        .forEach((w) => list.push({ entityType: "world_rule", id: w.id }));
+      factions
+        .filter(
+          (f) => f.approvalStatus !== "rejected" && classifyFactionTier(f) === "minor"
+        )
+        .forEach((f) => list.push({ entityType: "faction", id: f.id }));
+    } else if (tab === "timeline") {
+      timeline
+        .filter(
+          (ev) => ev.approvalStatus !== "rejected" && classifyTimelineTier(ev) === "minor"
+        )
+        .forEach((ev) => list.push({ entityType: "timeline_event", id: ev.id }));
+    } else if (tab === "foreshadowing") {
+      foreshadowing
+        .filter(
+          (fs) => fs.approvalStatus !== "rejected" && classifyForeshadowingTier(fs) === "minor"
+        )
+        .forEach((fs) => list.push({ entityType: "foreshadowing", id: fs.id }));
+    }
+    return list;
+  }, [tab, characters, characterTiers, worldRules, factions, timeline, foreshadowing]);
 
   if (!activeProject) {
     return (
@@ -383,6 +481,54 @@ export function StoryBiblePage() {
         await ipc.bibleEntitySetApproval(activeProject.id, item.entityType, item.id, "approved");
       }
       setNotice(`已批量确认当前标签页中的 ${targets.length} 条待审核设定`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteEntity(entityType: string, entityId: string, label: string) {
+    if (!activeProject) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await ipc.bibleEntityDelete(activeProject.id, entityType, entityId);
+      setNotice(`已彻底删除「${label}」`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePurgeRejected() {
+    if (!activeProject || stats.rejected === 0) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const removed = await ipc.biblePurgeRejected(activeProject.id, null);
+      setNotice(`已彻底清空 ${removed} 条已驳回的无关/冗余条目`);
+      if (statusFilter === "rejected") setStatusFilter("active");
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleBulkRejectMinor() {
+    if (!activeProject || activeTabMinorItems.length === 0) return;
+    setBusy(true);
+    setError(null);
+    try {
+      for (const item of activeTabMinorItems) {
+        await ipc.bibleEntitySetApproval(activeProject.id, item.entityType, item.id, "rejected");
+      }
+      setNotice(`已将本页 ${activeTabMinorItems.length} 条疑似龙套/低价值条目批量驳回（已从默认视图隐藏）`);
       await loadAll();
     } catch (err) {
       setError(err instanceof IpcError ? `[${err.code}] ${err.message}` : String(err));
@@ -801,6 +947,18 @@ export function StoryBiblePage() {
               冲突 {stats.conflict}
             </div>
           )}
+          {stats.rejected > 0 && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void handlePurgeRejected()}
+              title="从数据库中彻底删除所有已驳回的无关条目"
+            >
+              <Trash2 className="h-3.5 w-3.5 text-red-400" />
+              清空已驳回（{stats.rejected}）
+            </Button>
+          )}
         </div>
       </div>
 
@@ -861,46 +1019,99 @@ export function StoryBiblePage() {
         </Button>
       </div>
 
-      {/* Shared Search + Approval Filter + Bulk Approve Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
-            <Input
-              className="h-8 w-60 pl-8 text-xs"
-              placeholder="搜索当前标签页名称、别名、描述..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
+      {/* Shared Search + Approval Filter + Importance Tier + Bulk Actions */}
+      <div className="space-y-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                className="h-8 w-60 pl-8 text-xs"
+                placeholder="搜索当前标签页名称、别名、描述..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {(["active", "pending", "approved", "modified", "conflict", "rejected"] as const).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setStatusFilter(s)}
+                  className={`rounded border px-2 py-1 text-[11px] transition-colors ${
+                    statusFilter === s
+                      ? "border-primary bg-primary/15 text-primary"
+                      : "border-border text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {s === "active"
+                    ? "全部有效（藏驳回）"
+                    : s === "rejected"
+                      ? `已驳回 (${stats.rejected})`
+                      : APPROVAL_LABELS[s]}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="flex flex-wrap gap-1">
-            {(["all", "pending", "approved", "modified", "conflict", "rejected"] as const).map((s) => (
-              <button
-                key={s}
-                type="button"
-                onClick={() => setStatusFilter(s)}
-                className={`rounded border px-2 py-1 text-[11px] transition-colors ${
-                  statusFilter === s
-                    ? "border-primary bg-primary/15 text-primary"
-                    : "border-border text-muted-foreground hover:text-foreground"
-                }`}
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {activeTabPendingCount > 0 && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => void handleBulkApproveCurrentTab()}
               >
-                {s === "all" ? "全部状态" : APPROVAL_LABELS[s]}
-              </button>
-            ))}
+                <CheckCheck className="h-3.5 w-3.5" />
+                批量确认本页待审核（{activeTabPendingCount}）
+              </Button>
+            )}
           </div>
         </div>
 
-        {activeTabPendingCount > 0 && (
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            onClick={() => void handleBulkApproveCurrentTab()}
-          >
-            <CheckCheck className="h-3.5 w-3.5" />
-            批量确认本页待审核（{activeTabPendingCount}）
-          </Button>
+        {/* Importance Tier Bar */}
+        {tab !== "relationships" && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card/60 px-3 py-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Filter className="h-3.5 w-3.5 text-muted-foreground" />
+              <span className="text-[11px] text-muted-foreground">重要度分层：</span>
+              {(
+                [
+                  { id: "important", label: "精简视图（仅核心与配角）" },
+                  { id: "all", label: "全部层级" },
+                  {
+                    id: "minor",
+                    label: `疑似龙套/低价值 (${activeTabMinorItems.length})`,
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setTierFilter(opt.id)}
+                  className={`rounded border px-2 py-0.5 text-[11px] transition-colors ${
+                    tierFilter === opt.id
+                      ? "border-primary bg-primary/15 text-primary"
+                      : "border-border text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            {activeTabMinorItems.length > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void handleBulkRejectMinor()}
+                title="将本页所有疑似龙套/低价值条目批量驳回，不再干扰后续改编与剧本生成"
+              >
+                <X className="h-3 w-3 text-red-400" />
+                一键驳回本页龙套/低价值（{activeTabMinorItems.length}）
+              </Button>
+            )}
+          </div>
         )}
       </div>
 
@@ -1069,13 +1280,17 @@ export function StoryBiblePage() {
             <EmptyFilterState />
           ) : (
             <div className="grid gap-3 md:grid-cols-2">
-              {filteredCharacters.map((c) => (
+              {filteredCharacters.map((c) => {
+                const tier = characterTiers.get(c.id) ?? "supporting";
+                const tierMeta = TIER_META[tier];
+                return (
                 <Card key={c.id}>
                   <CardContent className="space-y-2.5 p-4 text-xs">
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-semibold">{c.name}</span>
+                          <Badge variant={tierMeta.variant}>{tierMeta.label}</Badge>
                           <ApprovalBadge status={c.approvalStatus} />
                           {c.gender && <Badge variant="outline">{c.gender}</Badge>}
                           {c.age && <Badge variant="outline">{c.age}</Badge>}
@@ -1090,6 +1305,7 @@ export function StoryBiblePage() {
                         onEdit={() => startEditCharacter(c)}
                         onApprove={() => void setApproval("character", c.id, "approved")}
                         onReject={() => void setApproval("character", c.id, "rejected")}
+                        onDelete={() => void handleDeleteEntity("character", c.id, c.name)}
                         onEvidence={() => void openEvidence("character", c.id, `人物：${c.name}`)}
                       />
                     </div>
@@ -1148,7 +1364,8 @@ export function StoryBiblePage() {
                     </div>
                   </CardContent>
                 </Card>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -1365,6 +1582,13 @@ export function StoryBiblePage() {
                       onEdit={() => startEditRelationship(r)}
                       onApprove={() => void setApproval("relationship", r.id, "approved")}
                       onReject={() => void setApproval("relationship", r.id, "rejected")}
+                      onDelete={() =>
+                        void handleDeleteEntity(
+                          "relationship",
+                          r.id,
+                          `${r.sourceCharacterName}→${r.targetCharacterName}`
+                        )
+                      }
                       onEvidence={() =>
                         void openEvidence(
                           "relationship",
@@ -1554,6 +1778,7 @@ export function StoryBiblePage() {
                           onEdit={() => startEditWorldRule(w)}
                           onApprove={() => void setApproval("world_rule", w.id, "approved")}
                           onReject={() => void setApproval("world_rule", w.id, "rejected")}
+                          onDelete={() => void handleDeleteEntity("world_rule", w.id, w.title)}
                           onEvidence={() =>
                             void openEvidence("world_rule", w.id, `世界规则：${w.title}`)
                           }
@@ -1593,6 +1818,7 @@ export function StoryBiblePage() {
                           onEdit={() => startEditFaction(f)}
                           onApprove={() => void setApproval("faction", f.id, "approved")}
                           onReject={() => void setApproval("faction", f.id, "rejected")}
+                          onDelete={() => void handleDeleteEntity("faction", f.id, f.name)}
                         />
                       </div>
                       <p className="text-muted-foreground">{f.description || "暂无简介"}</p>
@@ -1733,6 +1959,7 @@ export function StoryBiblePage() {
                         onEdit={() => startEditTimeline(ev)}
                         onApprove={() => void setApproval("timeline_event", ev.id, "approved")}
                         onReject={() => void setApproval("timeline_event", ev.id, "rejected")}
+                        onDelete={() => void handleDeleteEntity("timeline_event", ev.id, ev.title)}
                         onEvidence={() =>
                           void openEvidence("timeline_event", ev.id, `事件：${ev.title}`)
                         }
@@ -1857,6 +2084,7 @@ export function StoryBiblePage() {
                           onEdit={() => startEditForeshadowing(fs)}
                           onApprove={() => void setApproval("foreshadowing", fs.id, "approved")}
                           onReject={() => void setApproval("foreshadowing", fs.id, "rejected")}
+                          onDelete={() => void handleDeleteEntity("foreshadowing", fs.id, fs.title)}
                           onEvidence={() =>
                             void openEvidence("foreshadowing", fs.id, `伏笔：${fs.title}`)
                           }
@@ -1945,11 +2173,13 @@ function ApprovalActions({
   onEdit,
   onApprove,
   onReject,
+  onDelete,
   onEvidence,
 }: {
   onEdit?: () => void;
   onApprove: () => void;
   onReject: () => void;
+  onDelete?: () => void;
   onEvidence?: () => void;
 }) {
   return (
@@ -1971,6 +2201,11 @@ function ApprovalActions({
       <Button size="sm" variant="outline" onClick={onReject} title="驳回设定">
         <X className="h-3 w-3 text-red-400" />
       </Button>
+      {onDelete && (
+        <Button size="sm" variant="outline" onClick={onDelete} title="彻底删除该条目">
+          <Trash2 className="h-3 w-3 text-muted-foreground hover:text-red-400" />
+        </Button>
+      )}
     </div>
   );
 }

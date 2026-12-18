@@ -664,6 +664,148 @@ impl ManjuCore {
         Ok(())
     }
 
+    /// 彻底删除单条无用或误提取的小说圣经条目，并同步清理其证据链接与历史修订。
+    pub async fn delete_bible_entity(
+        &self,
+        project_id: &str,
+        entity_type: &str,
+        entity_id: &str,
+    ) -> ManjuResult<()> {
+        let table = match entity_type {
+            "character" => "characters",
+            "relationship" => "character_relationships",
+            "world_rule" => "world_rules",
+            "faction" => "factions",
+            "timeline_event" => "timeline_events",
+            "foreshadowing" => "foreshadowing",
+            other => {
+                return Err(ManjuError::Validation(format!(
+                    "不支持删除的圣经实体类型: {other}"
+                )));
+            }
+        };
+
+        let pool = self.get_project_pool_for_id(project_id).await?;
+        let mut tx = pool.begin().await?;
+
+        if entity_type == "character" {
+            // 若该人物存在已锁定的视觉档案，阻止误删
+            let visual_locked: Option<i64> = sqlx::query_scalar(
+                "SELECT is_locked FROM character_visual_profiles WHERE project_id = ? AND character_id = ?",
+            )
+            .bind(project_id)
+            .bind(entity_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if visual_locked == Some(1) {
+                return Err(ManjuError::Conflict(
+                    "该人物在「人物视觉设定」中已锁定，请先解锁后再删除".to_string(),
+                ));
+            }
+            sqlx::query(
+                "DELETE FROM character_relationships WHERE project_id = ? AND (source_character_id = ? OR target_character_id = ?)",
+            )
+            .bind(project_id)
+            .bind(entity_id)
+            .bind(entity_id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("DELETE FROM character_aliases WHERE character_id = ?")
+                .bind(entity_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+
+        if entity_type == "faction" {
+            sqlx::query(
+                "UPDATE characters SET faction_id = NULL WHERE project_id = ? AND faction_id = ?",
+            )
+            .bind(project_id)
+            .bind(entity_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query("DELETE FROM evidence_links WHERE target_type = ? AND target_id = ?")
+            .bind(entity_type)
+            .bind(entity_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "DELETE FROM entity_revisions WHERE project_id = ? AND entity_type = ? AND entity_id = ?",
+        )
+        .bind(project_id)
+        .bind(entity_type)
+        .bind(entity_id)
+        .execute(&mut *tx)
+        .await?;
+
+        let sql = format!("DELETE FROM {table} WHERE project_id = ? AND id = ?");
+        let res = sqlx::query(&sql)
+            .bind(project_id)
+            .bind(entity_id)
+            .execute(&mut *tx)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(ManjuError::NotFound(format!(
+                "未找到实体 {entity_type}/{entity_id}"
+            )));
+        }
+
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 批量彻底清理所有已驳回（rejected）的小说圣经条目，返回删除总条数。
+    pub async fn purge_rejected_bible_entities(
+        &self,
+        project_id: &str,
+        entity_type: Option<&str>,
+    ) -> ManjuResult<u64> {
+        let targets: Vec<&str> = match entity_type {
+            Some(t) => vec![t],
+            None => vec![
+                "relationship",
+                "character",
+                "world_rule",
+                "faction",
+                "timeline_event",
+                "foreshadowing",
+            ],
+        };
+        let pool = self.get_project_pool_for_id(project_id).await?;
+        let mut deleted = 0_u64;
+
+        for et in targets {
+            let table = match et {
+                "character" => "characters",
+                "relationship" => "character_relationships",
+                "world_rule" => "world_rules",
+                "faction" => "factions",
+                "timeline_event" => "timeline_events",
+                "foreshadowing" => "foreshadowing",
+                other => {
+                    return Err(ManjuError::Validation(format!(
+                        "不支持清理的圣经实体类型: {other}"
+                    )));
+                }
+            };
+            let sql = format!(
+                "SELECT id FROM {table} WHERE project_id = ? AND approval_status = 'rejected'"
+            );
+            let ids: Vec<String> = sqlx::query_scalar(&sql)
+                .bind(project_id)
+                .fetch_all(&pool)
+                .await?;
+            for id in ids {
+                if self.delete_bible_entity(project_id, et, &id).await.is_ok() {
+                    deleted += 1;
+                }
+            }
+        }
+        Ok(deleted)
+    }
+
     pub async fn list_entity_evidence(
         &self,
         project_id: &str,

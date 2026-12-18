@@ -94,6 +94,8 @@ pub fn run() {
             bible_cmds::bible_foreshadowing_list,
             bible_cmds::bible_foreshadowing_upsert,
             bible_cmds::bible_entity_set_approval,
+            bible_cmds::bible_entity_delete,
+            bible_cmds::bible_purge_rejected,
             bible_cmds::bible_evidence_list,
             visual_bible_cmds::visual_profile_list,
             visual_bible_cmds::visual_profile_get,
