@@ -498,110 +498,162 @@ impl ManjuCore {
         let (bible_digest, _, chapters_digest, chap_num_to_id) =
             gather_adaptation_context(&pool, &input.project_id).await?;
 
-        let messages = build_episode_outlines_messages(
-            &season_title,
-            &season_synopsis,
-            input.episode_count,
-            input.target_episode_duration,
-            &bible_digest,
-            &chapters_digest,
-            input.user_instructions.as_deref().unwrap_or("无额外要求"),
-        );
-
-        let parsed = call_structured_json(
-            &provider,
-            &profile.model_name,
-            messages,
-            episode_outlines_schema(),
-            profile.temperature as f32,
-            profile.max_output_tokens as u32,
-        )
-        .await?;
-
-        let eps = parsed
-            .get("episodes")
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                ManjuError::ProviderSchema("返回 JSON 缺少 episodes 数组".to_string())
-            })?;
-
-        let now = now_utc_iso();
-        let mut tx = pool.begin().await?;
-
-        // Determine starting episode number so we never overwrite existing approved episodes
-        let base_num: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(episode_number), 0) FROM episodes WHERE season_id = ?",
+        // Determine starting episode number and previous ending hook for continuity
+        let existing_last = sqlx::query(
+            "SELECT episode_number, title, ending_hook, next_episode_impact
+             FROM episodes WHERE season_id = ? ORDER BY episode_number DESC LIMIT 1",
         )
         .bind(&input.season_id)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&pool)
         .await?;
 
-        for (idx, ep) in eps.iter().enumerate() {
-            let ep_id = Uuid::new_v4().to_string();
-            let ep_num = base_num + (idx as i64) + 1;
-            let title = json_str(ep, "title", &format!("第 {ep_num} 集"));
-            let est_dur = ep
-                .get("estimated_duration")
-                .and_then(Value::as_i64)
-                .unwrap_or(input.target_episode_duration)
-                .clamp(60, 180);
+        let mut next_ep_num: i64 = existing_last
+            .as_ref()
+            .and_then(|r| r.try_get::<i64, _>("episode_number").ok())
+            .unwrap_or(0)
+            + 1;
+        let mut prev_continuity: Option<String> = existing_last.map(|r| {
+            let num: i64 = r.try_get("episode_number").unwrap_or(0);
+            let t: String = r.try_get("title").unwrap_or_default();
+            let hook: String = r.try_get("ending_hook").unwrap_or_default();
+            let impact: String = r.try_get("next_episode_impact").unwrap_or_default();
+            format!("前序第 {num} 集《{t}》结尾悬念：{hook}；对下集影响：{impact}")
+        });
 
-            sqlx::query(
-                "INSERT INTO episodes (
-                    id, project_id, season_id, episode_number, title, synopsis, core_conflict,
-                    climax, ending_hook, next_episode_impact, estimated_duration, status,
-                    created_at, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)",
+        // Auto-batch into chunks of <= 8 episodes per AI call to avoid max_tokens truncation
+        // while preserving inter-batch continuity and persisting each batch atomically.
+        const BATCH_SIZE: i64 = 8;
+        let mut remaining = input.episode_count;
+        let base_instructions = input.user_instructions.as_deref().unwrap_or("无额外要求");
+
+        while remaining > 0 {
+            let batch_count = remaining.min(BATCH_SIZE);
+            let start_num = next_ep_num;
+            let end_num = start_num + batch_count - 1;
+            let batch_instructions = match &prev_continuity {
+                Some(prev) => format!(
+                    "{base_instructions}\n【本批集数范围】请仅生成第 {start_num}～{end_num} 集（共 {batch_count} 集），必须紧承前情：{prev}"
+                ),
+                None if input.episode_count > BATCH_SIZE => format!(
+                    "{base_instructions}\n【本批集数范围】请仅生成第 {start_num}～{end_num} 集（共 {batch_count} 集），为后续分集留出递进空间。"
+                ),
+                None => base_instructions.to_string(),
+            };
+
+            let messages = build_episode_outlines_messages(
+                &season_title,
+                &season_synopsis,
+                batch_count,
+                input.target_episode_duration,
+                &bible_digest,
+                &chapters_digest,
+                &batch_instructions,
+            );
+
+            let parsed = call_structured_json(
+                &provider,
+                &profile.model_name,
+                messages,
+                episode_outlines_schema(),
+                profile.temperature as f32,
+                profile.max_output_tokens as u32,
             )
-            .bind(&ep_id)
-            .bind(&input.project_id)
-            .bind(&input.season_id)
-            .bind(ep_num)
-            .bind(&title)
-            .bind(json_str(ep, "synopsis", ""))
-            .bind(json_str(ep, "core_conflict", ""))
-            .bind(json_str(ep, "climax", ""))
-            .bind(json_str(ep, "ending_hook", ""))
-            .bind(json_str(ep, "next_episode_impact", ""))
-            .bind(est_dur)
-            .bind(&now)
-            .bind(&now)
-            .execute(&mut *tx)
             .await?;
 
-            if let Some(beats) = ep.get("beats").and_then(Value::as_array) {
-                for (bidx, beat) in beats.iter().enumerate() {
-                    let btype = json_str(beat, "beat_type", "plot");
-                    let bdesc = json_str(beat, "description", "");
-                    if bdesc.is_empty() {
-                        continue;
-                    }
-                    let src_chap_id = beat
-                        .get("source_chapter_number")
-                        .and_then(Value::as_i64)
-                        .and_then(|n| chap_num_to_id.get(&n).cloned());
-
-                    sqlx::query(
-                        "INSERT INTO episode_beats (
-                            id, episode_id, beat_number, beat_type, description, source_chapter_id,
-                            created_at, updated_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    )
-                    .bind(Uuid::new_v4().to_string())
-                    .bind(&ep_id)
-                    .bind((bidx + 1) as i64)
-                    .bind(&btype)
-                    .bind(&bdesc)
-                    .bind(&src_chap_id)
-                    .bind(&now)
-                    .bind(&now)
-                    .execute(&mut *tx)
-                    .await?;
-                }
+            let eps = parsed
+                .get("episodes")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    ManjuError::ProviderSchema("返回 JSON 缺少 episodes 数组".to_string())
+                })?;
+            if eps.is_empty() {
+                return Err(ManjuError::ProviderSchema(
+                    "模型返回的 episodes 数组为空".to_string(),
+                ));
             }
+
+            let now = now_utc_iso();
+            let mut tx = pool.begin().await?;
+            let mut batch_written = 0_i64;
+
+            for ep in eps.iter().take(batch_count as usize) {
+                let ep_id = Uuid::new_v4().to_string();
+                let ep_num = next_ep_num;
+                next_ep_num += 1;
+                batch_written += 1;
+
+                let title = json_str(ep, "title", &format!("第 {ep_num} 集"));
+                let ending_hook = json_str(ep, "ending_hook", "");
+                let next_impact = json_str(ep, "next_episode_impact", "");
+                let est_dur = ep
+                    .get("estimated_duration")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(input.target_episode_duration)
+                    .clamp(60, 180);
+
+                sqlx::query(
+                    "INSERT INTO episodes (
+                        id, project_id, season_id, episode_number, title, synopsis, core_conflict,
+                        climax, ending_hook, next_episode_impact, estimated_duration, status,
+                        created_at, updated_at
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)",
+                )
+                .bind(&ep_id)
+                .bind(&input.project_id)
+                .bind(&input.season_id)
+                .bind(ep_num)
+                .bind(&title)
+                .bind(json_str(ep, "synopsis", ""))
+                .bind(json_str(ep, "core_conflict", ""))
+                .bind(json_str(ep, "climax", ""))
+                .bind(&ending_hook)
+                .bind(&next_impact)
+                .bind(est_dur)
+                .bind(&now)
+                .bind(&now)
+                .execute(&mut *tx)
+                .await?;
+
+                if let Some(beats) = ep.get("beats").and_then(Value::as_array) {
+                    for (bidx, beat) in beats.iter().enumerate() {
+                        let btype = json_str(beat, "beat_type", "plot");
+                        let bdesc = json_str(beat, "description", "");
+                        if bdesc.is_empty() {
+                            continue;
+                        }
+                        let src_chap_id = beat
+                            .get("source_chapter_number")
+                            .and_then(Value::as_i64)
+                            .and_then(|n| chap_num_to_id.get(&n).cloned());
+
+                        sqlx::query(
+                            "INSERT INTO episode_beats (
+                                id, episode_id, beat_number, beat_type, description, source_chapter_id,
+                                created_at, updated_at
+                             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        )
+                        .bind(Uuid::new_v4().to_string())
+                        .bind(&ep_id)
+                        .bind((bidx + 1) as i64)
+                        .bind(&btype)
+                        .bind(&bdesc)
+                        .bind(&src_chap_id)
+                        .bind(&now)
+                        .bind(&now)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                }
+
+                prev_continuity = Some(format!(
+                    "前序第 {ep_num} 集《{title}》结尾悬念：{ending_hook}；对下集影响：{next_impact}"
+                ));
+            }
+
+            tx.commit().await?;
+            remaining = remaining.saturating_sub(batch_written.max(1));
         }
 
-        tx.commit().await?;
         self.list_episodes(&input.project_id, &input.season_id)
             .await
     }
