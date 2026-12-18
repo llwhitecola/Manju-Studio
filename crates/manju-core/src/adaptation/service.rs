@@ -886,6 +886,7 @@ async fn call_structured_json(
     max_output_tokens: u32,
 ) -> ManjuResult<Value> {
     let mut attempt = 0_u32;
+    let mut effective_max_tokens = max_output_tokens.max(1024);
     loop {
         let res = provider
             .generate(
@@ -893,7 +894,7 @@ async fn call_structured_json(
                     model: model.to_string(),
                     messages: messages.clone(),
                     temperature: Some(temperature),
-                    max_output_tokens: Some(max_output_tokens),
+                    max_output_tokens: Some(effective_max_tokens),
                     json_schema: Some(schema.clone()),
                     stream: false,
                 },
@@ -910,10 +911,23 @@ async fn call_structured_json(
             }
             Err(ManjuError::ProviderSchema(e)) if attempt < 2 => {
                 attempt += 1;
-                messages.push(ChatMessage {
-                    role: "user".to_string(),
-                    content: format!("JSON 校验失败（{e}），请仅返回合法 JSON 对象。"),
-                });
+                let is_truncated = e.contains("EOF while parsing")
+                    || e.contains("中途截断")
+                    || e.contains("不完整");
+                if is_truncated {
+                    effective_max_tokens = effective_max_tokens.saturating_mul(2).clamp(4096, 8192);
+                    messages.push(ChatMessage {
+                        role: "user".to_string(),
+                        content: "上次输出的 JSON 因篇幅过长被中途截断，未能闭合。请大幅精简每个字段描述（每项 1～2 句话，减少冗余列表项），仅返回一个完整闭合的合法 JSON 对象。".to_string(),
+                    });
+                } else {
+                    messages.push(ChatMessage {
+                        role: "user".to_string(),
+                        content: format!(
+                            "JSON 校验失败（{e}），请仅返回符合字段要求的合法 JSON 对象。"
+                        ),
+                    });
+                }
             }
             Err(e) => return Err(e),
         }

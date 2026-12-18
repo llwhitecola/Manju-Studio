@@ -197,6 +197,7 @@ impl AiProvider for OpenAiCompatibleProvider {
 
         let mut full_content = String::new();
         let mut usage = TokenUsage::default();
+        let mut finish_reason: Option<String> = None;
 
         if request.stream {
             let mut stream = resp.bytes_stream();
@@ -220,7 +221,15 @@ impl AiProvider for OpenAiCompatibleProvider {
                 while let Some(nl_pos) = byte_buf.iter().position(|&b| b == b'\n') {
                     let line_bytes: Vec<u8> = byte_buf.drain(..=nl_pos).collect();
                     let raw_line = String::from_utf8_lossy(&line_bytes).trim().to_string();
-                    if process_sse_line(&raw_line, &mut full_content, &mut usage, &chunks).await {
+                    if process_sse_line(
+                        &raw_line,
+                        &mut full_content,
+                        &mut usage,
+                        &mut finish_reason,
+                        &chunks,
+                    )
+                    .await
+                    {
                         break 'stream_loop;
                     }
                 }
@@ -229,8 +238,14 @@ impl AiProvider for OpenAiCompatibleProvider {
             if !byte_buf.is_empty() {
                 let trailing = String::from_utf8_lossy(&byte_buf).trim().to_string();
                 if !trailing.is_empty() {
-                    let _ =
-                        process_sse_line(&trailing, &mut full_content, &mut usage, &chunks).await;
+                    let _ = process_sse_line(
+                        &trailing,
+                        &mut full_content,
+                        &mut usage,
+                        &mut finish_reason,
+                        &chunks,
+                    )
+                    .await;
                 }
             }
         } else {
@@ -242,15 +257,23 @@ impl AiProvider for OpenAiCompatibleProvider {
                     res.map_err(|e| ManjuError::Provider(format!("解析 OpenAI 兼容响应失败: {e}")))?
                 }
             };
-            if let Some(text) = body
+            if let Some(choice) = body
                 .get("choices")
                 .and_then(Value::as_array)
                 .and_then(|a| a.first())
-                .and_then(|c| c.get("message"))
-                .and_then(|m| m.get("content"))
-                .and_then(Value::as_str)
             {
-                full_content.push_str(text);
+                if let Some(text) = choice
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .and_then(Value::as_str)
+                {
+                    full_content.push_str(text);
+                }
+                if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str)
+                    && !reason.is_empty()
+                {
+                    finish_reason = Some(reason.to_string());
+                }
             }
             if let Some(u) = body.get("usage") {
                 usage.input_tokens = u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
@@ -262,7 +285,22 @@ impl AiProvider for OpenAiCompatibleProvider {
         }
 
         let parsed_json = match &request.json_schema {
-            Some(schema) => Some(extract_and_validate_json(&full_content, schema)?),
+            Some(schema) => match extract_and_validate_json(&full_content, schema) {
+                Ok(v) => Some(v),
+                Err(ManjuError::ProviderSchema(msg))
+                    if finish_reason.as_deref() == Some("length")
+                        || msg.contains("EOF while parsing") =>
+                {
+                    let limit_hint = request
+                        .max_output_tokens
+                        .map(|n| format!("当前最大输出 Token={n}"))
+                        .unwrap_or_else(|| "已达到模型最大输出长度".to_string());
+                    return Err(ManjuError::ProviderSchema(format!(
+                        "模型输出因长度上限被中途截断（{limit_hint}），导致 JSON 不完整：{msg}。建议在「模型管理」中调大「最大输出 Token」（如 4096～8192）后重试"
+                    )));
+                }
+                Err(e) => return Err(e),
+            },
             None => None,
         };
 
@@ -281,6 +319,7 @@ async fn process_sse_line(
     raw_line: &str,
     full_content: &mut String,
     usage: &mut TokenUsage,
+    finish_reason: &mut Option<String>,
     chunks: &Option<mpsc::Sender<AiChunk>>,
 ) -> bool {
     let Some(data) = raw_line.strip_prefix("data:") else {
@@ -302,23 +341,31 @@ async fn process_sse_line(
         return true;
     }
     if let Ok(val) = serde_json::from_str::<Value>(data) {
-        if let Some(delta) = val
+        if let Some(choice) = val
             .get("choices")
             .and_then(Value::as_array)
             .and_then(|a| a.first())
-            .and_then(|c| c.get("delta"))
-            .and_then(|d| d.get("content"))
-            .and_then(Value::as_str)
-            && !delta.is_empty()
         {
-            full_content.push_str(delta);
-            if let Some(tx) = chunks {
-                let _ = tx
-                    .send(AiChunk {
-                        delta: delta.to_string(),
-                        done: false,
-                    })
-                    .await;
+            if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str)
+                && !reason.is_empty()
+            {
+                *finish_reason = Some(reason.to_string());
+            }
+            if let Some(delta) = choice
+                .get("delta")
+                .and_then(|d| d.get("content"))
+                .and_then(Value::as_str)
+                && !delta.is_empty()
+            {
+                full_content.push_str(delta);
+                if let Some(tx) = chunks {
+                    let _ = tx
+                        .send(AiChunk {
+                            delta: delta.to_string(),
+                            done: false,
+                        })
+                        .await;
+                }
             }
         }
         if let Some(u) = val.get("usage") {
